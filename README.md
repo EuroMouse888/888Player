@@ -10,9 +10,9 @@
   · <a href="#first-launch">Setup</a>
 </p>
 
-![The queue advances through four sample tracks while 888Player changes between Fjord, Frutiger Aero, Mirage and Orbit](docs/888Player.gif)
+![Frutiger Aero playing touhou maiden from Touhou Eurobeat](docs/aero.gif)
 
-<p align="center"><em>Four themes, one queue. Preview rendered with sample tracks and artwork.</em></p>
+<p align="center"><em>Frutiger Aero · <a href="https://youtu.be/TdZWlUiAwNU?list=RDTdZWlUiAwNU">Touhou Eurobeat — touhou maiden</a> · Simulated playback with sample artwork</em></p>
 
 ## Try it in three steps
 
