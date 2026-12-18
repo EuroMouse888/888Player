@@ -1,0 +1,479 @@
+use super::*;
+use chooser::choose_json;
+use google::Session;
+use serde_json::json;
+type Connected = (String, Option<Session>, Option<Value>);
+#[derive(Default)]
+pub struct Account {
+    pub cookies: String,
+    pub json: bool,
+    paste: String,
+    browser: usize,
+    pub open: bool,
+    pub name: String,
+    pub google: Option<Session>,
+    pub file: String,
+    pub(super) task: Option<Receiver<Result<Connected, String>>>,
+    cancel: Option<Sender<()>>,
+    pub message: String,
+    client: String,
+    secret: String,
+    device: Option<Receiver<(String, String)>>,
+    code: Option<(String, String)>,
+    saved: Vec<Value>,
+    active: Option<usize>,
+    auto: bool,
+    save_login: bool,
+    mode: String,
+    selected: Option<usize>,
+}
+impl Account {
+    pub fn preferences(&self) -> Value {
+        json!({"cookies":self.cookies,"file":self.file,"json":self.json,"browser":self.browser,
+"client":self.client,"secret":self.secret,"saved":self.saved,"active":self.active,"auto":self.auto})
+    }
+    pub fn restore_preferences(&mut self, v: &Value) {
+        let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        self.cookies = field("cookies");
+        self.file = field("file");
+        self.json = v["json"].as_bool().unwrap_or(false);
+        self.browser =
+            (v["browser"].as_u64().unwrap_or(0) as usize).min(google::BROWSERS.len() - 1);
+        self.client = field("client");
+        self.secret = field("secret");
+        self.auto = v["auto"].as_bool().unwrap_or(false);
+        self.saved = v["saved"].as_array().cloned().unwrap_or_default();
+        self.active = v["active"]
+            .as_u64()
+            .map(|n| n as usize)
+            .filter(|i| *i < self.saved.len());
+    }
+    fn remember(&mut self, name: &str, session: Option<&Session>, source: Option<&Value>) {
+        let kind = if session.is_some() {
+            "Google OAuth"
+        } else {
+            "YouTube Music"
+        };
+        let entry =
+            json!({"name":name,"kind":kind,"oauth":session.map(|s|&s.credentials),"music":source});
+        let old = self
+            .selected
+            .take()
+            .or_else(|| self.saved.iter().position(|v| v == &entry));
+        self.active = Some(if let Some(i) = old {
+            self.saved[i] = entry;
+            i
+        } else {
+            self.saved.push(entry);
+            self.saved.len() - 1
+        });
+    }
+    fn connect(&mut self, mode: &str, ctx: &Context) {
+        let (tx, rx) = channel();
+        let (stop, cancel) = channel();
+        let (notice, code) = channel();
+        self.cancel = Some(stop);
+        self.task = Some(rx);
+        self.message.clear();
+        self.code = None;
+        self.device = Some(code);
+        self.mode = mode.into();
+        if mode != "saved" {
+            self.selected = None
+        }
+        let stored = self.selected.and_then(|i| self.saved.get(i)).cloned();
+        let mode = mode.to_owned();
+        let browser = self.browser;
+        let cookies = self.cookies.clone();
+        let paste = self.paste.clone();
+        let file = self.file.clone();
+        let client = self.client.clone();
+        let secret = self.secret.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let run = || -> Result<Connected, String> {
+                if let Some(v) = stored {
+                    if v["oauth"].is_object() {
+                        let s = Session::new(v["oauth"].clone());
+                        return Ok((s.name()?, Some(s), None));
+                    }
+                    let source = v["music"].clone();
+                    return Ok((music::account(&source)?, None, Some(source)));
+                }
+                if mode == "paste" {
+                    let cookie = paste
+                        .trim()
+                        .trim_matches('"')
+                        .trim_start_matches("Cookie:")
+                        .trim()
+                        .to_owned();
+                    if cookie.is_empty() || !cookie.contains('=') {
+                        return Err(
+                            "Paste the Cookie header from a YouTube Music request".into()
+                        );
+                    }
+                    let source = json!({"cookie":cookie});
+                    return Ok((music::account(&source)?, None, Some(source)));
+                }
+                #[cfg(windows)]
+                if mode == "signin" {
+                    #[cfg(all(windows,feature="distribution"))]
+                    let source = {
+                        let tmp = std::env::temp_dir()
+                            .join(format!("888player-login-{}.json", std::process::id()));
+                        let _ = std::fs::remove_file(&tmp);
+                        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                        let status = cmd(&exe.to_string_lossy())
+                            .args(["--login-helper", &tmp.to_string_lossy()])
+                            .status()
+                            .map_err(|e| format!("Cannot start the sign-in window: {e}"))?;
+                        if !status.success() && !tmp.is_file() {
+                            return Err("The sign-in window was closed".into());
+                        }
+                        let bytes = std::fs::read(&tmp).map_err(|_| {
+                            "Sign-in cancelled. Log in to YouTube Music in the window and wait for it to close by itself."
+                        })?;
+                        let _ = std::fs::remove_file(&tmp);
+                        serde_json::from_slice::<Value>(&google::protect(&bytes, false)?)
+                            .map_err(|_| "Could not read the sign-in result")?
+                    };
+                    #[cfg(all(windows,not(feature="distribution")))]
+                    let source: Value = { return Err("Use a distribution build for private sign-in or select a JSON file.".into()) };
+                    return Ok((music::account(&source)?, None, Some(source)));
+                }
+                if mode == "json" {
+                    let path = PathBuf::from(cookies.trim().trim_matches('"'));
+                    let source = music::read_session(&path)?;
+                    return Ok((music::account(&source)?, None, Some(source)));
+                }
+                let session = match mode.as_str() {
+                    "restore" => Session::restore()?,
+                    "python" => Session::from_python()?,
+                    "device" => Session::device(client, secret, notice, cancel)?,
+                    _ => Session::login(browser, file, ctx.clone(), cancel)?,
+                };
+                Ok((session.name()?, Some(session), None))
+            };
+            let _ = tx.send(run());
+            ctx.request_repaint();
+        });
+    }
+}
+impl Player {
+    fn clear_account(&mut self) {
+        self.stop();
+        self.resolve = None;
+        self.source.clear();
+        self.offset = 0.;
+        self.index = 0;
+        self.search = None;
+        self.page = None;
+        self.library = Default::default();
+        self.deck.clear();
+        self.queue.clear();
+        self.results.clear();
+        self.playlist_edit = None;
+        self.playlists.clear();
+        self.saved_search.clear();
+        self.section.clear();
+        self.prior.clear();
+        self.details = None;
+        self.new_video = None;
+        self.new_title.clear();
+        self.lyrics=Default::default();
+        self.links.clear();
+        self.heading.clear();
+        self.status.clear();
+        self.show_queue = false;
+        self.account.name.clear();
+        self.account.google = None;
+        music::use_session(None);
+        self.lastfm.reset();
+    }
+    pub fn account_ui(&mut self, ctx: &Context) {
+        if self.restore_account {
+            self.restore_account = false;
+            let a = &mut self.account;
+            if a.file.is_empty() {
+                a.file = theme::root()
+                    .join("config/google_client.json")
+                    .display()
+                    .to_string()
+            }
+            if a.cookies.is_empty() {
+                a.cookies = theme::root().join("cookiesYT.json").display().to_string()
+            }
+            if a.auto {
+                if a.active.is_some() {
+                    a.selected = a.active;
+                    a.connect("saved", ctx)
+                } else if a.saved.is_empty() && Session::exists() {
+                    a.connect("restore", ctx)
+                }
+            }
+        }
+        if let Some(code) = self.account.device.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.account.code = Some(code)
+        }
+        if let Some(result) = self.account.task.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.account.task = None;
+            self.account.cancel = None;
+            self.account.code = None;
+            match result {
+                Ok((name, session, source)) => {
+                    let restoring = self.account.mode == "restore";
+                    self.clear_account();
+                    if self.account.save_login || self.account.mode == "saved" {
+                        self.account.remember(&name, session.as_ref(), source.as_ref());
+                    } else {
+                        self.account.active = None;
+                    }
+                    music::use_session(source);
+                    self.account.google = session;
+                    self.account.name = name;
+                    self.account.open = false;
+                    self.persist(true);
+                    if restoring && self.settings.error.is_empty() && self.settings.data.is_object()
+                    {
+                        if let Err(e) = Session::forget() {
+                            self.status = e
+                        }
+                    }
+                    self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
+                }
+                Err(e) => {
+                    self.account.message = e;
+                    self.account.open = true
+                }
+            }
+        }
+        let mut open = self.account.open;
+        desktop::dialog(ctx, "Google account", &mut open, [535., 660.], |ui| {
+            if self.account.task.is_none() {
+                ui.checkbox(&mut self.account.save_login, "Remember new sign-ins on this PC");
+            }
+            if self.account.name.is_empty() && self.account.task.is_none() {
+                if ui
+                    .button(RichText::new("Sign in with Google").strong().size(18.))
+                    .clicked()
+                {
+                    self.account.connect("signin", ctx)
+                }
+                ui.label(
+                    RichText::new("A Google sign-in window opens. Log in and it closes by itself once connected.")
+                        .weak()
+                        .size(12.),
+                );
+                ui.separator();
+            }
+            if !self.account.message.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, &self.account.message);
+            }
+            if self.account.task.is_some() {
+                ui.spinner();
+                if let Some((code, url)) = &self.account.code {
+                    ui.label("Enter this code on Google's verification page.");
+                    ui.heading(code);
+                    ui.label(url);
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy code").clicked() {
+                            ctx.copy_text(code.clone())
+                        }
+                        if ui.button("Open browser").clicked() {
+                            if let Err(e) = google::launch(ctx, self.account.browser, url.clone()) {
+                                self.account.message = e
+                            }
+                        }
+                    });
+                    ui.label("Waiting for approval. Verification is automatic.");
+                } else {
+                    ui.label("Connecting to Google...");
+                }
+                if ui.button("Cancel").clicked() {
+                    self.account.cancel = None;
+                    self.account.task = None;
+                    self.account.code = None
+                }
+                return;
+            }
+            if self.pending_change.is_some() {
+                ui.label("Finishing your library update...");
+                return;
+            }
+            if !self.account.name.is_empty() {
+                ui.heading(&self.account.name);
+                ui.horizontal(|ui| {
+                    if ui.button("Refresh playlists").clicked() {
+                        self.library.cache.clear();
+                        self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
+                        self.account.open = false
+                    }
+                    if ui.button("Liked videos").clicked() {
+                        self.browse("Liked".into(), "VLLM".into());
+                        self.account.open = false
+                    }
+                    if ui.button("Sign out").clicked() {
+                        self.clear_account();
+                        self.account.active = None;
+                        self.persist(true)
+                    }
+                });
+            }
+            ui.heading("Saved on this PC");
+            ui.checkbox(&mut self.account.auto, "Reconnect last account on startup");
+            let mut forget = None;
+            let mut pick = None;
+            for (i, v) in self.account.saved.iter().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        let label = format!(
+                            "{}  ·  {}",
+                            v["name"].as_str().unwrap_or("Account"),
+                            v["kind"].as_str().unwrap_or("")
+                        );
+                        if ui
+                            .selectable_label(
+                                self.account.active == Some(i) && !self.account.name.is_empty(),
+                                label,
+                            )
+                            .clicked()
+                        {
+                            pick = Some(i)
+                        }
+                        if ui.small_button("Forget").clicked() {
+                            forget = Some(i)
+                        }
+                    })
+                });
+            }
+            if let Some(i) = forget {
+                if self.account.active == Some(i) {
+                    self.clear_account();
+                    self.account.active = None
+                } else if self.account.active.is_some_and(|n| n > i) {
+                    self.account.active = self.account.active.map(|n| n - 1)
+                }
+                self.account.saved.remove(i);
+                self.persist(true)
+            }
+            if let Some(i) = pick {
+                self.account.selected = Some(i);
+                self.account.connect("saved", ctx)
+            }
+            ui.hyperlink_to(
+                "Manage access at Google",
+                "https://myaccount.google.com/connections",
+            );
+            ui.separator();
+            ui.heading("YouTube Music");
+            if theme::root().join("config/oauth.json").is_file()
+                && ui.button("Import 888Player OAuth").clicked()
+            {
+                self.account.connect("python", ctx)
+            }
+            #[cfg(target_os="linux")]
+            { self.account.json = true; ui.label("Use a JSON file or the OAuth section below on Linux."); }
+            #[cfg(windows)]
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.account.json, true, "JSON file");
+                ui.radio_value(&mut self.account.json, false, "Browser");
+            });
+            if self.account.json {
+                if ui.button("Choose another cookies JSON...").clicked() {
+                    choose_json(&mut self.account.cookies)
+                }
+                ui.add(TextEdit::singleline(&mut self.account.cookies).desired_width(420.));
+                if ui.button("Reload cookies").clicked() {
+                    self.account.connect("json", ctx)
+                }
+            } else {
+                ComboBox::from_label("Browser").show_index(
+                    ui,
+                    &mut self.account.browser,
+                    google::BROWSERS.len(),
+                    |i| google::BROWSERS[i],
+                );
+                ui.label("Sign in to Google in a dedicated window. No OAuth setup needed.");
+                if ui.button("Sign in with Google").clicked() {
+                    self.account.connect("signin", ctx)
+                }
+                ui.label(
+                    RichText::new("A Google sign-in window will open. Log in to YouTube Music, then close that window to connect.")
+                        .weak()
+                        .size(12.),
+                );
+            }
+            ui.separator();
+            ui.heading("Or paste your YouTube Music cookie");
+            ui.label(
+                RichText::new("No browser closing needed. In YouTube Music press F12, go to Network, reload, click any request and copy the Cookie header value.")
+                    .weak()
+                    .size(12.),
+            );
+            ui.add(
+                TextEdit::multiline(&mut self.account.paste)
+                    .desired_rows(2)
+                    .desired_width(420.),
+            );
+            if ui.button("Connect with this cookie").clicked() {
+                self.account.connect("paste", ctx)
+            }
+            ui.separator();
+            ui.heading("Permanent session (OAuth)");
+            ui.label("Use a TV and limited-input OAuth client for code sign-in.");
+            ui.add(
+                TextEdit::singleline(&mut self.account.client)
+                    .hint_text("Client ID")
+                    .desired_width(420.),
+            );
+            ui.add(
+                TextEdit::singleline(&mut self.account.secret)
+                    .hint_text("Client secret")
+                    .password(true)
+                    .desired_width(420.),
+            );
+            if ui.button("Get code").clicked() {
+                self.account.connect("device", ctx)
+            }
+            ui.horizontal(|ui| {
+                ui.hyperlink_to(
+                    "Enable YouTube API",
+                    "https://console.cloud.google.com/apis/library/youtube.googleapis.com",
+                );
+                ui.hyperlink_to(
+                    "Create OAuth client",
+                    "https://console.cloud.google.com/auth/clients",
+                );
+            });
+            ui.separator();
+            if ui.button("Last.fm scrobbling...").clicked() {
+                self.lastfm.open = true;
+                self.account.open = false
+            }
+        });
+        if !open {
+            self.account.open = false
+        }
+    }
+}
+#[test]
+fn saved_accounts_roundtrip() {
+    let mut a = Account::default();
+    a.auto = true;
+    a.browser = 3;
+    a.client = "test-client".into();
+    let session = Session::new(json!({"refresh_token":"synthetic"}));
+    a.remember("A", Some(&session), None);
+    a.remember("B", None, Some(&json!({"cookie":"synthetic"})));
+    let mut b = Account::default();
+    b.restore_preferences(&a.preferences());
+    assert_eq!(b.active, Some(1));
+    assert_eq!(b.browser, 3);
+    assert!(b.auto);
+    assert_eq!(b.saved[0]["oauth"]["refresh_token"], "synthetic");
+    assert_eq!(b.saved[1]["music"]["cookie"], "synthetic");
+    b.selected = Some(0);
+    b.remember("Renamed", Some(&session), None);
+    assert_eq!(b.saved.len(), 2);
+    assert_eq!(b.active, Some(0));
+}

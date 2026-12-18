@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dist/888Player.exe"
+      - "dist/888Player-v*-windows-x64.zip"
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  upload-dist:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish portable files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $tag = "v$version"
+          $zip = "dist/888Player-$tag-windows-x64.zip"
+          if (!(Test-Path $zip) -or !(Test-Path dist/888Player.exe)) { throw "Missing distribution files for $tag" }
+          # Never publish extra files from a local profile or an outdated executable.
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            $entries = $archive.Entries
+            if ($entries.Count -ne 3 -or ($entries.FullName | Sort-Object) -join ',' -cne '888Player.exe,LICENSE,README.md') {
+              throw "Unexpected ZIP contents"
+            }
+            foreach ($pair in @(@('888Player.exe','dist/888Player.exe'),@('LICENSE','LICENSE'),@('README.md','docs/INSTALL.md'))) {
+              $stream = $archive.GetEntry($pair[0]).Open()
+              try {
+                if ($pair[0] -eq '888Player.exe') {
+                  if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash $pair[1]).Hash) { throw "ZIP mismatch" }
+                } else {
+                  $reader = [IO.StreamReader]::new($stream)
+                  if ($reader.ReadToEnd().ReplaceLineEndings() -cne [IO.File]::ReadAllText((Resolve-Path $pair[1]).Path).ReplaceLineEndings()) { throw "Document mismatch" }
+                }
+              } finally { $stream.Dispose() }
+            }
+          } finally { $archive.Dispose() }
+          gh release view $tag
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/888Player.exe $zip --clobber
+          } else {
+            gh release create $tag dist/888Player.exe $zip --target "$env:GITHUB_SHA" --title "888Player $tag" --generate-notes
+          }
+
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check release version and install test dependencies
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must match v$version" }
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          ffmpeg -version
+
+      - name: Run tests
+        run: cargo test --locked --features distribution -- --test-threads=1
+
+      - name: Build release
+        run: cargo build --locked --release --features distribution
+
+      - name: Package portable release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path portable | Out-Null
+          Copy-Item target/release/888Player.exe portable/888Player.exe
+          Copy-Item LICENSE portable/
+          Copy-Item docs/INSTALL.md portable/README.md
+          Compress-Archive -Path portable/* -DestinationPath "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$env:GITHUB_REF_NAME" --verify-tag
+          "portable/888Player.exe"
+          "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
+          --title "888Player $env:GITHUB_REF_NAME"
+          --generate-notes
