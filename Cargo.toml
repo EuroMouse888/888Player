@@ -1,9 +1,9 @@
 [package]
 name="player888"
-version="1.0.2"
+version="1.0.3"
 edition="2021"
 description="888Player - a YouTube Music desktop player for Windows"
-license="MIT"
+license="GPL-3.0-only"
 repository="https://github.com/EuroMouse888/888Player"
 
 [[bin]]

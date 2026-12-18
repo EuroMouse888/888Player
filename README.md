@@ -22,12 +22,67 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.0.3
+
+- **Artist channels** — Click an artist card to open their channel. Use **Search this channel** to filter songs and videos as they load. Drag the divider between collections and tracks to resize both sections. The player remembers the split.
+- **Song details** — See upload date, views, likes, comments, channel and subscriber count when available. Choose **Check Return YouTube Dislike** to send the video ID to that service for an unofficial estimate.
+
+- **Sharper artwork backgrounds** use the highest available YouTube thumbnail tier or a higher-resolution album cover. Local artwork keeps its native resolution up to the graphics device limit.
+- **Dynamic window title** shows the current song followed by your custom player name. In **Customize → Window**, enable **Show current song before window title** and apply your changes.
+- **Search YouTube** by song, channel, playlist or album. Choose a category beside the search box and press **Enter**.
+- **Search Playlists** below **+ New YT playlist** filters your own library as you type. Click it again to clear the filter.
+- **Pin favorites** by right-clicking a sidebar playlist and choosing **Pin playlist**. Starred playlists stay at the top after restarting. Choose **Unpin playlist** to restore the original order.
+
+## What 888Player adds to YouTube Music on Windows
+
+### Sound and playback
+
+- **Five-band equalizer** — Tune frequencies from 60 Hz to 12 kHz or start with Bass, Voice, Bright or Flat.
+- **Adjustable crossfade** — Choose how long two songs overlap and switch the fade on or off from the player.
+- **Track preloading** — Prepare both the previous and next track so you can skip in either direction.
+- **Local playback** — Play files from your PC without uploading them to your YouTube Music library.
+- **MP3 and MP4 export** — Save media you have permission to download as regular files in a folder you choose.
+
+### Library and discovery
+
+- **Sidebar playlist search** — Filter your playlists as you type without leaving the current track list.
+- **Pinned playlists** — Keep favorites above the rest of the sidebar across restarts.
+- **Unheard-only radio** — Filter out songs already recorded in your available play history.
+- **Playlist editing shortcuts** — Reorder tracks without reloading the page and upload a square cover directly with an eligible OAuth account.
+
+### Window, video and themes
+
+- **Floating video** — Move and resize video independently of the library, set its resolution and frame rate, or bring it back to the main window.
+- **Custom desktop layout** — Resize panels, adjust window opacity and keep the player on top of other apps.
+- **Now-playing title** — Show the current song beside your own app name in the Windows title bar.
+- **Theme editor** — Choose from nine presets or customize the default look, change fonts, row spacing, button shapes, images and slider styles, then export your design.
+- **Animated backgrounds and stickers** — Layer GIFs, gradients and movable artwork, and choose which stickers appear on top.
+- **Full-window cover art** — Fade between high-resolution covers or local video frames, crop padded edges and save tint and opacity per theme.
+
+### Lyrics, metadata and listening history
+
+- **Lyrics timing** — Correct the offset of timed lyrics and use video captions when lyrics are unavailable.
+- **Local metadata edits** — Correct song, artist and album names for your own library. Export or import the saved corrections.
+- **Last.fm integration** — Scrobble plays, share Now Playing independently, retry queued submissions and import past listens.
+- **Local play logs** — Choose when a play counts, whether to include file paths or video IDs, and where to store logs and JSON caches.
+
+### Windows and privacy
+
+- **Recording privacy** — Hide your account name on the main screen before sharing it.
+- **Portable app updates** — Keep encrypted preferences under your Windows account when the executable moves. Choose manual or automatic updates.
+
+### Performance during video playback
+
+With **video playing and an animated GIF theme active**, Task Manager showed **368.1 MiB of RAM**, **7.8% CPU** and **11% GPU** for 888Player. This is one snapshot. Usage varies with hardware, video resolution and theme.
+
+![Windows Task Manager showing 888Player using 368.1 MiB of RAM, 7.8% CPU and 11% GPU](assets/4.png)
+
 ## Find music
 
 | Where | What to try |
 | --- | --- |
 | Home | Browse shelves of songs and playlists. Use **Play all** to append a shelf and start at its first song. |
-| Search | Enter a title and press **Enter**. Try a video, channel or playlist link with **Open URL**. |
+| Search | Choose **All**, **Songs**, **Channels**, **Playlists** or **Albums** and press **Enter**. Try a video, channel or playlist link with **Open URL**. |
 | Explore | Browse recommendations and use the filters to narrow the results. Open a channel to see its uploads and playlists. |
 | Liked | Sign in to browse liked songs. Right-click a track to like it, dislike it or remove a rating. |
 | Radio | Right-click a YouTube song and choose **Start radio**. The seed plays first. Turn on **Discovery: only unheard songs** to filter the rest using available play counts. |
@@ -38,7 +93,7 @@
 **Queue** controls this listening session. **Playlists** edits your YouTube library. Dragging a song in the queue leaves the source playlist alone.
 
 1. Choose a song to play it. Use the add button to append another song or right-click **Play next** to put it immediately after the current track.
-2. Open **Queue** and drag a row to the insertion line. Drag near the top or bottom to scroll. Moving the playing song keeps it playing.
+2. Open **Queue** and drag a row to its new position. Drag near the top or bottom to scroll. Moving the playing song keeps it playing.
 3. Remove individual entries or clear the queue to stop playback. Duplicate entries can be moved independently.
 
 ![Songs entering the queue in Obsidan](docs/queue.gif)
@@ -51,7 +106,7 @@ Sign in, open **Playlists** and right-click a playlist card or its sidebar entry
 | --- | --- |
 | Create | Choose **New YT playlist** to create a private playlist. You can also start from a song’s **Save to playlist** menu. |
 | Add or remove | Right-click a song to save it to an existing playlist. Use **Remove** inside an editable playlist to remove that entry. |
-| Reorder | Let the playlist finish loading. Drag a song to its new position. The order is sent directly to YouTube and the list reloads after confirmation. |
+| Reorder | Let the playlist finish loading. Drag a song to its new position. Rows slide into place immediately. If YouTube rejects the change, the previous order returns without reloading the playlist. |
 | Rename | Edit the name and choose **Save to YouTube**. |
 | Replace the description | Enable **Replace description** first. An empty replacement clears it. Leave it unchecked to preserve the existing text. |
 | Change visibility | The editor reads the current setting. Choose **Public**, **Unlisted** or **Private**. If the lookup fails, use **Retry** before changing visibility. |
@@ -88,7 +143,7 @@ Start with a [built-in theme](#themes), then open **Customize**. Try changing ju
 
 ### Use current artwork as background
 
-Enable **Use current artwork as background** to let each song supply the background. The player loads the YouTube thumbnail or a frame from local media, trims paired black bars and stretches the artwork across the whole window. The previous image fades into the next one.
+Enable **Use current artwork as background** to let each song supply the background. The player loads the YouTube thumbnail or a frame from local media, crops padded edges and fills the window while preserving the aspect ratio. The previous image fades into the next one.
 
 <p align="center">
   <img src="assets/3.gif" width="100%" alt="The player background changing with the current song’s artwork">
@@ -139,7 +194,7 @@ The default theme is **Obsidan**. Your custom font overrides the preset. The pla
 | Carbon | Arial Bold | Merlot | Palatino Linotype |
 | Blueprint | Consolas | Matcha | Candara |
 
-Choose from nine more presets. Click any preview to see it at full size. Fjord, Frutiger Aero, Mirage and Orbit include animated backgrounds.
+Choose from nine presets. Click any preview to see it at full size. Fjord, Frutiger Aero, Mirage and Orbit include animated backgrounds.
 
 | Fjord | Frutiger Aero | Mirage |
 | :---: | :---: | :---: |
@@ -182,4 +237,4 @@ cargo build --locked --release --features distribution
 
 The executable is written to `target/release/888Player.exe`. See [Releasing a version](docs/RELEASING.md) for the GitHub Actions workflow.
 
-[EuroMouse888](https://github.com/EuroMouse888) · [MIT License](LICENSE)
+[EuroMouse888](https://github.com/EuroMouse888) · Copyright © 2026 EuroMouse888 · [GNU GPL v3.0](LICENSE)

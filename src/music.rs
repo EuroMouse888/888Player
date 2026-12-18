@@ -296,6 +296,10 @@ impl Page {
                 .unwrap_or_default()
                 .into(),
         };
+        if let Some(url)=v["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+            .as_array().and_then(|items|items.last()).and_then(|item|item["url"].as_str()) {
+            self.artwork.insert(track.url.clone(),url.into());
+        }
         match self.shelf {
             Some(i) => self.shelves[i].items.push(track),
             None if self.related => self.suggestions.push(track),
@@ -449,6 +453,14 @@ fn lyrics_browse_id(v: &Value) -> Option<&str> {
 }
 pub fn browse_pages(id: &str, publish: &dyn Fn(&Page) -> bool) -> Result<Page> {
     let required = matches!(id, "VLLM" | "FEmusic_liked_playlists" | "FEmusic_home");
+    if let Some(query)=id.strip_prefix("channels:") {
+        let mut url=url::Url::parse("https://www.youtube.com/results").unwrap();
+        url.query_pairs_mut().append_pair("search_query",query).append_pair("sp","EgIQAg==");
+        let raw=extract(&["--flat-playlist","--playlist-end","30","-j"],url.as_str())?;
+        let page=channel_results(&raw);
+        if page.links.is_empty() {return Err("No matching channels".into());}
+        return Ok(page);
+    }
     let mut page = Page::default();
     page.separate = id.starts_with("VL");
     page.grouped = matches!(id, "FEmusic_home" | "FEmusic_explore");
@@ -510,6 +522,15 @@ pub fn browse_pages(id: &str, publish: &dyn Fn(&Page) -> bool) -> Result<Page> {
             }
             json!(rows)
         }
+    } else if let Some((kind,q))=id.split_once(':').filter(|(kind,_)|matches!(*kind,"albums"|"playlists")) {
+        let params=if kind=="albums" {"EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"} else {"EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D"};
+        let response=post("search",json!({"query":q,"params":params}),false)?;
+        page.visit(&response);
+        let prefix=if kind=="albums" {"MPRE"} else {"VL"};
+        page.links.retain(|(_,key)|key.starts_with(prefix));
+        page.tracks.clear();
+        if page.links.is_empty() {return Err(format!("No matching {kind}"));}
+        return Ok(page);
     } else if let Some(q) = id.strip_prefix("songs:") {
         post(
             "search",
@@ -830,6 +851,12 @@ pub fn artist_sections(id: &str, tx: &Sender<Page>) {
         loop {
             let mut part = Page::default();
             part.visit(&response);
+            if let Some(url)=response.pointer("/header/musicImmersiveHeaderRenderer/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                .or_else(||response.pointer("/header/musicVisualHeaderRenderer/foregroundThumbnail/musicThumbnailRenderer/thumbnail/thumbnails"))
+                .and_then(Value::as_array).and_then(|v|v.last()).and_then(|v|v["url"].as_str()) {
+                part.artwork.insert(id.into(),url.into());
+            }
+            part.links.retain(|(_,key)|key.starts_with("VL") || key.starts_with("MPRE"));
             let cursor = std::mem::take(&mut part.continuation);
             if tx.send(part).is_err() {
                 return;
@@ -901,4 +928,24 @@ pub fn move_track(id:&str,item:&str,before:Option<&str>) -> Result<String> {
 fn reads_playlist_privacy() {
     assert_eq!(privacy_from_header(&json!({"header":{"editHeader":{"musicPlaylistEditHeaderRenderer":{"privacy":"UNLISTED"}}}})).as_deref(),Some("UNLISTED"));
     assert!(privacy_from_header(&json!({})).is_none());
+}
+
+pub fn channel_results(raw:&str)->Page {
+    let mut page=Page::default();
+    for row in raw.lines().filter_map(|s|serde_json::from_str::<Value>(s).ok()) {
+        let Some(id)=row["id"].as_str().filter(|s|playlist::channel_id(s)) else {continue};
+        let Some(name)=row["title"].as_str().or(row["channel"].as_str()) else {continue};
+        if page.links.iter().any(|(_,key)|key==id) {continue;}
+        page.links.push((name.into(),id.into()));
+        if let Some(url)=row["thumbnails"].as_array().and_then(|a|a.last()).and_then(|v|v["url"].as_str()) {
+            page.artwork.insert(id.into(),url.into());
+        }
+    }
+    page
+}
+#[test]
+fn channel_search_filters_videos() {
+    let channel=json!({"id":"UC1234567890123456789012","title":"Channel"});
+    let video=json!({"id":"12345678901","title":"Video"});
+    assert_eq!(channel_results(&format!("{channel}\n{video}\n{channel}")).links.len(),1);
 }

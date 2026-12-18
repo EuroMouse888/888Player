@@ -35,21 +35,10 @@ impl Covers {
             return None;
         }
         let src = if let Some(link) = self.artwork.get(url) {
-            let parsed = url::Url::parse(link).ok()?;
-            let host = parsed.host_str()?;
-            if parsed.scheme() != "https"
-                || ![
-                    ".ytimg.com",
-                    ".googleusercontent.com",
-                    ".ggpht.com",
-                    ".youtube.com",
-                ]
-                .iter()
-                .any(|d| host.ends_with(d))
-            {
-                return None;
-            }
+            if !allowed_image(link) {return None;}
             link.clone()
+        } else if playlist::channel_id(url) {
+            String::new()
         } else {
             let id = url.strip_prefix("https://www.youtube.com/watch?v=")?;
             if !id
@@ -62,9 +51,32 @@ impl Covers {
         };
         let (tx, rx) = channel();
         self.pending.push((url.into(), rx));
+        let key=url.to_owned();
+        let repaint=ctx.clone();
         std::thread::spawn(move || {
-            let img = cmd("curl.exe")
-                .args(["-q", "-fsS", "--max-time", "8", &src])
+            let img = if src.is_empty() {None} else {fetch_cover(&src)}
+                .or_else(|| {
+                    if !playlist::channel_id(&key) {return None;}
+                    let page=format!("https://www.youtube.com/channel/{key}/videos");
+                    let portrait=extract(&["--flat-playlist","--playlist-end","1","--retries","0","--print","playlist:%(thumbnails.-1.url)s"],&page).ok()?;
+                    if !allowed_image(portrait.trim()) {return None;}
+                    fetch_cover(portrait.trim())
+                });
+            let _=tx.send(img);
+            repaint.request_repaint();
+        });
+        None
+    }
+}
+
+fn allowed_image(link:&str)->bool {
+    url::Url::parse(link).is_ok_and(|parsed|parsed.scheme()=="https" && parsed.host_str().is_some_and(|host|
+        [".ytimg.com",".googleusercontent.com",".ggpht.com",".youtube.com"].iter().any(|d|host.ends_with(d))))
+}
+
+fn fetch_cover(src:&str)->Option<ColorImage> {
+            cmd("curl.exe")
+                .args(["-q", "-fsS", "--max-time", "8", src])
                 .output()
                 .ok()
                 .and_then(|o| ::image::load_from_memory(&o.stdout).ok())
@@ -73,11 +85,7 @@ impl Covers {
                         .resize_to_fill(256, 256, ::image::imageops::FilterType::Triangle)
                         .into_rgba8();
                     ColorImage::from_rgba_unmultiplied([256, 256], im.as_raw())
-                });
-            let _ = tx.send(img);
-        });
-        None
-    }
+                })
 }
 
 impl Covers {
@@ -89,8 +97,18 @@ impl Covers {
                 .max(1.)
             - ui.spacing().item_spacing.x)
             .clamp(60., 220.);
+        self.fitted_tile(ui,name,id,w,false)
+    }
+
+    pub fn fitted_tile(&mut self,ui:&mut Ui,name:&str,id:&str,w:f32,inline:bool)->Response {
         let font = TextStyle::Button.resolve(ui.style());
-        let (r, response) = ui.allocate_exact_size(vec2(w, w + font.size + 12.), Sense::click());
+        let size=if inline {
+            let width=ui.painter().layout_no_wrap(name.into(),font.clone(),ui.visuals().text_color()).size().x;
+            vec2(w+width+22.,w)
+        } else {
+            vec2(w,w+ui.text_style_height(&TextStyle::Button)+12.)
+        };
+        let (r, response) = ui.allocate_exact_size(size, Sense::click());
         if ui.is_rect_visible(r) {
             let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
             painter.rect_filled(r, 5., ui.style().interact(&response).weak_bg_fill);
@@ -112,8 +130,8 @@ impl Covers {
                 );
             }
             painter.text(
-                r.left_bottom() + vec2(5., -6.),
-                Align2::LEFT_BOTTOM,
+                if inline { r.left_center()+vec2(w+6.,0.) } else {r.left_bottom()+vec2(5.,-6.)},
+                if inline { Align2::LEFT_CENTER } else {Align2::LEFT_BOTTOM},
                 name,
                 font,
                 ui.visuals().text_color(),

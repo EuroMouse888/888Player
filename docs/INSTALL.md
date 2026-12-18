@@ -22,7 +22,7 @@ Go to **Customize → Updates** to check manually or turn automatic installation
 
 Settings, account data and caches live under `%LOCALAPPDATA%\888Player`. Keep that folder private. Downloads go to the location selected in **Customize → General**.
 
-[Documentation and releases](https://github.com/EuroMouse888/888Player) · [MIT License](LICENSE)
+[Documentation and releases](https://github.com/EuroMouse888/888Player) · Copyright © 2026 EuroMouse888 · [GNU GPL v3.0](LICENSE)
 
 ## Playlist covers
 

@@ -11,6 +11,7 @@ mod audio;
 #[cfg(windows)]
 mod chooser;
 mod covers;
+mod song_stats;
 mod customize;
 mod desktop;
 mod deck;
@@ -98,7 +99,7 @@ fn parse(s: &str) -> Vec<Track> {
     s.lines()
         .filter_map(|line| {
             let v: Value = serde_json::from_str(line).ok()?;
-            let id = v["id"].as_str()?;
+            let id = v["id"].as_str().filter(|s|s.len()==11 && s.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_')))?;
             Some(Track {
                 title: v["title"]
                     .as_str()
@@ -137,10 +138,18 @@ updates:updates::Updater,
     library: playlist::Library,
     page: Option<Receiver<(bool, Result<music::Page, String>)>>,
 
+    pending_move: Option<(String, usize, usize, String)>,
     pending_change: Option<Receiver<Result<String, String>>>,
     links: Vec<(String, String)>,
     playlist_edit: Option<editor::Editor>,
     playlists: Vec<(String, String)>,
+    playlist_filter: Option<String>,
+    search_kind: usize,
+    window_caption: String,
+    stats: song_stats::Stats,
+    channel_filter: String,
+    channel_tracks: Vec<Track>,
+    saved_links: Vec<(String,String)>,
     suggestions: Vec<Track>,
     suggestion_job: Option<Receiver<Vec<Track>>>,
     suggestions_started: bool,
@@ -221,6 +230,8 @@ impl Player {
         self.search = None;
         self.show_queue = false;
         self.heading = name;
+        if self.section!=id {self.channel_filter.clear();}
+        self.channel_tracks.clear();
         self.section = id.clone();
         self.links.clear();
         self.results.clear();
@@ -244,6 +255,10 @@ impl Player {
                 self.suggestions = page.suggestions.clone();
                 self.shelves = page.shelves.clone();
                 self.page = None;
+                if playlist::channel_id(&id) {
+                    self.channel_tracks=std::mem::take(&mut self.results);
+                    self.filter_channel();
+                }
                 return;
             }
         }
@@ -280,6 +295,10 @@ impl Player {
             });
         });
     }
+    fn filter_channel(&mut self) {
+        let q=self.channel_filter.trim().to_lowercase();
+        self.results=self.channel_tracks.iter().filter(|t|q.is_empty() || t.title.to_lowercase().contains(&q)).cloned().collect();
+    }
     fn search(&mut self) {
         let q = self.q.trim().to_owned();
         if let Some(id) = playlist::channel_url(&q) {
@@ -291,6 +310,11 @@ impl Player {
             return;
         }
         if q.is_empty() {
+            return;
+        }
+        if self.search_kind>0 && !q.starts_with("https://") && !q.starts_with("http://") {
+            let category=SEARCH_TYPES[self.search_kind];
+            self.browse(format!("{category} · {q}"),format!("{}:{q}",category.to_ascii_lowercase()));
             return;
         }
         let (tx, rx) = channel();
@@ -503,6 +527,9 @@ impl Player {
             self.status="Cannot reorder this playlist. Reload it and check edit access.".into();return;
         }
         let (tx,rx)=channel();
+        let moved=self.results.remove(from);
+        self.results.insert(to,moved);
+        self.pending_move=Some((self.section.clone(),from,to,item.clone()));
         self.pending_change=Some(rx);
         self.status="Saving playlist order on YouTube…".into();
         std::thread::spawn(move || {
@@ -515,6 +542,15 @@ impl Player {
     fn poll(&mut self) {
         if let Some(result) = self.pending_change.as_ref().and_then(|r| r.try_recv().ok()) {
             self.pending_change = None;
+            if let Some((section,from,to,item))=self.pending_move.take() {
+                self.library.cache.remove(&section);
+                if result.is_err() && self.section==section && from<self.results.len()
+                    && self.results.get(to).is_some_and(|t|t.set_video==item) {
+                    let moved=self.results.remove(to);
+                    self.results.insert(from,moved);
+                }
+                self.status=result.unwrap_or_else(|e|e);
+            } else {
             if result.is_ok() {
                 self.library.cache.clear()
             }
@@ -528,6 +564,7 @@ impl Player {
                 self.browse(self.heading.clone(), self.section.clone());
             }
             self.status = result.unwrap_or_else(|e| e);
+            }
         }
         if let Some((done, result)) = self.page.as_ref().and_then(|r| r.try_iter().last()) {
             if done {
@@ -542,9 +579,13 @@ impl Player {
             self.search = None;
             match r {
                 Ok(s) => {
+                    let channels=music::channel_results(&s);
+                    self.links=channels.links;
+                    self.saved_links=self.links.clone();
+                    self.covers.artwork.extend(channels.artwork);
                     self.results = parse(&s);
                     self.saved_search = self.results.clone();
-                    self.status = if self.results.is_empty() {
+                    self.status = if self.results.is_empty() && self.links.is_empty() {
                         "No results".into()
                     } else {
                         String::new()
@@ -659,16 +700,19 @@ self.downloader.poll();
             });
         }
         self.theme.paint(ctx);
-        self.backdrop.draw(ctx,&self.settings.data,&self.theme,current.as_ref());
+        self.backdrop.draw(ctx,&self.settings.data,&self.theme,current.as_ref(),&self.covers);
+        let caption=window_caption(&self.theme.data["ventana"],current.as_ref().map(|t|t.title.as_str()));
+        if self.window_caption!=caption {
+            ctx.send_viewport_cmd(ViewportCommand::Title(caption.clone()));
+            self.window_caption=caption;
+        }
         self.theme.art_visible = self.backdrop.visible();
         if self.theme.data["ventana"]["custom_bar"] != false {
             if self
                 .theme
                 .bar(
                     ctx,
-                    self.theme.data["ventana"]["titulo"]
-                        .as_str()
-                        .unwrap_or(APP_NAME),
+                    &self.window_caption,
                     self.theme.color("ventana", "bar_color", Color32::BLACK),
                     self.theme.color("ventana", "title_color", Color32::WHITE),
                     false,
@@ -757,12 +801,16 @@ self.downloader.poll();
                             {
                                 self.search()
                             }
-                            if self.theme.action_button(ui, "Songs").clicked() {
-                                if !self.q.trim().is_empty() {
-                                    self.browse(self.q.clone(), format!("songs:{}", self.q.trim()))
-                                } else {
-                                    self.open_songs();
-                                }
+                            let mut chosen=false;
+                            ComboBox::from_id_salt("search-kind")
+                                .selected_text(SEARCH_TYPES[self.search_kind]).show_ui(ui,|ui|{
+                                    for (index,label) in SEARCH_TYPES.iter().enumerate() {
+                                        chosen |= ui.selectable_value(&mut self.search_kind,index,*label).clicked();
+                                    }
+                                });
+                            if chosen {
+                                if !self.q.trim().is_empty() { self.search(); }
+                                else if self.search_kind==1 { self.open_songs(); }
                             }
                             if self.theme.action_button(ui, "Open URL").clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
@@ -1061,13 +1109,16 @@ self.downloader.poll();
         if let Some(t) = &mut self.details {
             let mut open = true;
             let mut saved = false;
-            desktop::dialog(ctx, "Song details", &mut open, [480., 405.], |ui| {
+            desktop::dialog(ctx, "Song details", &mut open, [510., 565.], |ui| {
+                ScrollArea::vertical().id_salt("detail-scroll").show(ui,|ui| {
                 saved = self.lastfm.edit(ui, t, &mut self.album);
                 ui.label(clock(t.len));
                 ui.label(&t.url);
                 if self.theme.action_button(ui, "Copy URL").clicked() {
                     ctx.copy_text(t.url.clone())
                 }
+                self.stats.show(ui,&t.url);
+                });
             });
             if !open || saved {
                 self.details = None
@@ -1144,6 +1195,7 @@ self.downloader.poll();
         self.suggestions_started = false;
                                 self.shelves.clear();
                                 self.results = self.saved_search.clone();
+                                self.links = self.saved_links.clone();
                                 self.prior.clear();
                                 self.status.clear()
                             }
@@ -1158,6 +1210,18 @@ self.downloader.poll();
                     self.new_video = Some(String::new())
                 }
                 let mut selected = None;
+                let focus=self.theme.action_button(ui,"Search Playlists").clicked();
+                if focus {
+                    self.playlist_filter=if self.playlist_filter.is_some(){None}else{Some(String::new())};
+                }
+                if let Some(query)=&mut self.playlist_filter {
+                    let field=ui.add(TextEdit::singleline(query).hint_text("Filter my playlists").desired_width(ui.available_width()));
+                    if focus { field.request_focus(); }
+                    if field.changed() { ui.ctx().request_repaint(); }
+                    if field.lost_focus() && ui.input(|i|i.key_pressed(Key::Escape)) {self.playlist_filter=None;}
+                }
+                let mut pins:Vec<String>=serde_json::from_value(self.settings.data["pinned_playlists"].clone()).unwrap_or_default();
+                let rows=library_rows(&self.playlists,&pins,self.playlist_filter.as_deref().unwrap_or_default());
                 let library_height = ui.available_height().max(25.);
                 self.theme.layer(
                     ui,
@@ -1174,9 +1238,25 @@ self.downloader.poll();
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         self.theme.fonts(ui, "font_library");
-                        for (name, id) in &self.playlists {
-                            let row = self.theme.playlist_button(ui, name, ui.available_width());
-                            editor::menu(&row, name, id, &mut self.playlist_edit);
+                        if rows.is_empty() && self.playlist_filter.is_some() {
+                            ui.label(if self.playlists.is_empty() {"Open Playlists to load your library"} else {"No matching playlists"});
+                        }
+                        for (name,id) in rows {
+                            let pinned=pins.contains(id);
+                            let label=if pinned {format!("★ {name}")} else {name.clone()};
+                            let row=ui.push_id(id,|ui|self.theme.playlist_button(ui,&label,ui.available_width())).inner;
+                            row.context_menu(|ui|{
+                                if ui.button(if pinned {"Unpin playlist"} else {"Pin playlist"}).clicked() {
+                                    if pinned {pins.retain(|p|p!=id);} else {pins.push(id.clone());}
+                                    self.settings.data["pinned_playlists"]=serde_json::json!(pins);
+                                    self.settings.changed=Some(Instant::now());
+                                    ui.close_menu();
+                                }
+                                if id.starts_with("VLPL") && ui.button("Edit YouTube playlist").clicked() {
+                                    self.playlist_edit=Some(editor::Editor::new(name,id));
+                                    ui.close_menu();
+                                }
+                            });
                             if row.clicked()
                             {
                                 selected = Some((name.clone(), id.clone()))
@@ -1365,6 +1445,21 @@ self.downloader.poll();
                             }
                         });
                     });
+                let channel_view=!self.show_queue && playlist::channel_id(&self.section);
+                if channel_view {
+                    ui.horizontal_wrapped(|ui|{
+                        if let Some(tex)=self.covers.get(ctx,&self.section) {
+                            ui.image((tex,Vec2::splat(38.)));
+                        }
+                        let field=ui.add(TextEdit::singleline(&mut self.channel_filter).hint_text("Search this channel").desired_width(205.));
+                        let clear=!self.channel_filter.is_empty() && ui.small_button("Clear").clicked();
+                        if clear {self.channel_filter.clear();}
+                        if clear || field.changed() {self.filter_channel();}
+                    });
+                    if self.results.is_empty() && !self.channel_filter.is_empty() {
+                        ui.label(if self.page.is_some() {"Searching channel…"} else {"No matching songs or videos"});
+                    }
+                }
                 // Playlist pages show only their own tracks. Channel pages keep
                 // the collection row so you can still reach their playlists.
                 if !self.show_queue
@@ -1373,18 +1468,77 @@ self.downloader.poll();
                 {
                     self.theme.fonts(ui, "font_collections");
                     let mut selected = None;
-                    let height=if self.results.is_empty(){ui.available_height()}else{135.};
+                    let mixed=!channel_view && !self.results.is_empty();
+                    let available=ui.available_height().max(1.);
+                    let gap=ui.spacing().item_spacing.y;
+                    let usable=(available-12.-gap*2.).max(1.);
+                    let share=self.settings.data["channel_split"].as_f64().unwrap_or(35.) as f32;
+                    let caption=ui.text_style_height(&TextStyle::Button)+12.;
+                    let height=if channel_view {
+                        collection_height(usable,share)
+                    } else if mixed {
+                        (available*0.25).clamp(68.,100.)
+                    } else {available};
                     layout::avoid(ui,self.obstruction,height,|ui,_|{
-                        ScrollArea::vertical().id_salt("collections").auto_shrink([false,false]).max_height(height).show(ui,|ui|{
-                            ui.horizontal_wrapped(|ui|{
-                                for (name,id) in &self.links {
-                                    let row = self.covers.tile(ui,name,id);
-                                    editor::menu(&row, name, id, &mut self.playlist_edit);
-                                    if row.clicked() {selected=Some((name.clone(),id.clone()));}
-                                }
+                        if channel_view {
+                            // Scroll a virtual grid, painting only whole rows at fixed viewport positions.
+                            ScrollArea::vertical().id_salt(("artist-grid",&self.section))
+                                .auto_shrink([false,false]).max_height(height).show_viewport(ui,|ui,view|{
+                                    let area=ui.max_rect();
+                                    let spacing=ui.spacing().item_spacing;
+                                    let (rows,cols,side)=album_grid(area.width(),view.height(),caption,spacing);
+                                    let pitch=side+caption+spacing.y;
+                                    let total=self.links.len().div_ceil(cols);
+                                    let extra=total.saturating_sub(rows);
+                                    ui.set_min_height(view.height()+extra as f32*pitch);
+                                    let first=((view.min.y/pitch).round().max(0.) as usize).min(extra);
+                                    let origin=area.min+view.min.to_vec2();
+                                    let bounds=Rect::from_min_size(origin,view.size());
+                                    for (slot,(name,id)) in self.links.iter().skip(first*cols).take(rows*cols).enumerate() {
+                                        let pos=origin+vec2((slot%cols) as f32*(side+spacing.x),(slot/cols) as f32*pitch);
+                                        let rect=Rect::from_min_size(pos,vec2(side,side+caption));
+                                        if rect.bottom()>bounds.bottom()+0.01 {break;}
+                                        ui.scope_builder(UiBuilder::new().id_salt(id).max_rect(rect).layout(Layout::top_down(Align::Min)),|ui|{
+                                            ui.set_clip_rect(ui.clip_rect().intersect(bounds));
+                                            let card=self.covers.fitted_tile(ui,name,id,side,false);
+                                            editor::menu(&card,name,id,&mut self.playlist_edit);
+                                            if card.clicked() {selected=Some((name.clone(),id.clone()));}
+                                        });
+                                    }
+                                });
+                            return;
+                        }
+                        let scroll=if mixed {ScrollArea::horizontal()} else {ScrollArea::vertical()};
+                        scroll.id_salt(("collections",&self.section,mixed)).auto_shrink([false,false])
+                            .max_height(height).show(ui,|ui|{
+                                let mut cards=|ui:&mut Ui|{
+                                    for (name,id) in &self.links {
+                                        let row=if mixed {
+                                            self.covers.fitted_tile(ui,name,id,height-6.,true)
+                                        } else {self.covers.tile(ui,name,id)};
+                                        editor::menu(&row,name,id,&mut self.playlist_edit);
+                                        if row.clicked() {selected=Some((name.clone(),id.clone()));}
+                                    }
+                                };
+                                if mixed {ui.horizontal(&mut cards);} else {ui.horizontal_wrapped(&mut cards);}
                             });
-                        });
                     });
+                    if channel_view {
+                        let (rail,drag)=ui.allocate_exact_size(vec2(ui.available_width(),12.),Sense::drag());
+                        let drag=drag.on_hover_cursor(CursorIcon::ResizeVertical);
+                        let active=drag.hovered() || drag.dragged();
+                        let color=if active {Color32::WHITE} else {
+                            self.theme.color("texto","color_acento",Color32::LIGHT_GRAY)
+                        };
+                        ui.painter().line_segment([rail.left_center(),rail.right_center()],Stroke::new(1.,color.gamma_multiply(0.25)));
+                        ui.painter().rect_filled(Rect::from_center_size(rail.center(),vec2(44.,4.)),2.,color);
+                        if drag.dragged() {
+                            let next=collection_height(usable,100.*(height+drag.drag_delta().y)/usable);
+                            self.settings.data["channel_split"]=(100.*next/usable).into();
+                            self.settings.changed=Some(Instant::now());
+                            ctx.request_repaint();
+                        }
+                    }
                     if let Some((name, id)) = selected {
                         self.browse(name, id)
                     }
@@ -1432,6 +1586,14 @@ self.downloader.poll();
                     let count = list.len();
                     ui.add_space(first as f32 * stride);
                     ui.skip_ahead_auto_ids(first);
+                    let origin=ui.cursor().top()-first as f32*stride;
+                    let pointer=ui.input(|i|i.pointer.interact_pos());
+                    let source=self.drag.as_ref().filter(|(_,q,s)|*q==self.show_queue && s==&self.section).map(|d|d.0);
+                    if let (Some(_),Some(pos))=(source,pointer.filter(|p|ui.clip_rect().contains(*p))) {
+                        let slot=(pos.y-origin)/stride;
+                        if slot>=0. && slot<count as f32 { target=Some(slot as usize); }
+                        ctx.set_cursor_icon(CursorIcon::Grabbing);
+                    }
                     let range = first..end;
                     for i in range {
                         let t = &self.lastfm.edited(&list[i]);
@@ -1440,7 +1602,23 @@ self.downloader.poll();
                                 vec2((ui.available_width() - if !self.show_queue && self.section.starts_with("VL") { 110. } else { 44. }).max(60.), row),
                                 Sense::click_and_drag(),
                             );
-                            let paint = ui.painter().with_clip_rect(rect);
+                            let shift=match (source,target) {
+                                (Some(a),Some(b)) if a<i && i<=b => -stride,
+                                (Some(a),Some(b)) if b<=i && i<a => stride,
+                                _=>0.,
+                            };
+                            let lifted=source==Some(i);
+                            let anim=ui.id().with(("slide",&self.section,self.show_queue,i));
+                            let dy=ctx.animate_value_with_time(anim,shift,if source.is_some(){0.14}else{0.});
+                            let rect=rect.translate(vec2(0.,if lifted {
+                                pointer.map_or(0.,|p|p.y-rect.center().y)
+                            } else {dy}));
+                            let paint=if lifted {
+                                let painter=ctx.layer_painter(LayerId::new(Order::Tooltip,anim)).with_clip_rect(ui.clip_rect().intersect(rect));
+                                painter.rect_filled(rect,4.,ui.visuals().window_fill());
+                                painter.rect_filled(rect,4.,ui.visuals().selection.bg_fill);
+                                painter
+                            } else { ui.painter().with_clip_rect(rect) };
                             if self.theme.data["lista"]["fondo_texto_filas"] == true {
                                 paint.rect_filled(
                                     rect,
@@ -1571,16 +1749,6 @@ self.downloader.poll();
                             if r.drag_started() && (self.show_queue || (self.section.starts_with("VLPL") && self.page.is_none())) {
                                 self.drag = Some((i,self.show_queue,self.section.clone()))
                             }
-                            if r.contains_pointer() {
-                                if let Some((from,queue,section))=&self.drag {
-                                    if *queue==self.show_queue && section==&self.section && *from!=i {
-                                        let y=if *from<i {rect.bottom()-1.} else {rect.top()+1.};
-                                        paint.line_segment([pos2(rect.left(),y),pos2(rect.right(),y)],Stroke::new(2_f32,ui.visuals().selection.stroke.color));
-                                        ctx.set_cursor_icon(CursorIcon::Grabbing);
-                                    }
-                                }
-                                target = Some(i)
-                            }
                             song_menu.show(
                                 &r,
                                 t,
@@ -1678,7 +1846,7 @@ self.downloader.poll();
                 if let Some((i, edit)) = action {
                     if !edit {
                         if !self.show_queue {
-                            self.library.follow = self.page.is_some();
+                            self.library.follow = self.page.is_some() && (!channel_view || self.channel_filter.trim().is_empty());
                             self.queue = self.results.clone()
                         }
                         self.play(i)
@@ -1806,9 +1974,9 @@ p.updates.start(&p.settings.data);
 }
 #[test]
 fn metadata() {
-    let rows = parse(r#"{"id":"abc","title":"Test","duration":125}"#);
+    let rows = parse(r#"{"id":"12345678abc","title":"Test","duration":125}"#);
     assert_eq!(clock(rows[0].len), "2:05");
-    assert!(rows[0].url.ends_with("abc"))
+    assert!(rows[0].url.ends_with("12345678abc"))
 }
 
 #[test]
@@ -2326,6 +2494,116 @@ fn move_successor_matches_requested_position() {
             let dest=successor(from,to,6).map(|id|rows.iter().position(|v|*v==id).unwrap()).unwrap_or(rows.len());
             rows.insert(dest,moved);
             assert_eq!(rows[to],from);
+        }
+    }
+}
+
+#[test]
+fn move_completion_keeps_page_and_rolls_back_on_error() {
+    for success in [true,false] {
+        let mut p=Player::default();
+        p.section="VLPLtest".into();
+        p.results=["b","a"].map(|id|Track{set_video:id.into(),..Default::default()}).to_vec();
+        let (tx,rx)=channel();
+        p.pending_change=Some(rx);
+        p.pending_move=Some((p.section.clone(),0,1,"a".into()));
+        tx.send(if success {Ok("saved".into())} else {Err("offline".into())}).unwrap();
+        p.poll();
+        assert!(p.page.is_none() && p.pending_move.is_none());
+        assert_eq!(p.results[0].set_video,if success {"b"} else {"a"});
+    }
+}
+
+const SEARCH_TYPES:[&str;5]=["All","Songs","Channels","Playlists","Albums"];
+
+fn library_rows<'a>(lists:&'a [(String,String)],pins:&[String],query:&str)->Vec<&'a (String,String)> {
+    let query=query.trim().to_lowercase();
+    let mut rows:Vec<_>=lists.iter().filter(|(name,_)|name.to_lowercase().contains(&query)).collect();
+    rows.sort_by_key(|(_,id)|!pins.contains(id));
+    rows
+}
+
+#[test]
+fn filter_and_pin_by_id() {
+    let lists=[("Rock".into(),"a".into()),("Jazz".into(),"b".into()),("Rock".into(),"c".into())];
+    let pins=["c".into()];
+    assert_eq!(library_rows(&lists,&pins," ROCK "),vec![&lists[2],&lists[0]]);
+    assert_eq!(library_rows(&lists,&[],"").len(),3);
+    assert!(library_rows(&lists,&pins,"unknown").is_empty());
+}
+
+fn window_caption(window:&Value,song:Option<&str>)->String {
+    let name=window["titulo"].as_str().map(str::trim).filter(|s|!s.is_empty()).unwrap_or(APP_NAME);
+    if window["song_in_title"]==true {
+        if let Some(title)=song.map(str::trim).filter(|s|!s.is_empty()) {
+            return format!("{title} - {name}");
+        }
+    }
+    name.into()
+}
+
+#[test]
+fn dynamic_window_caption() {
+    let mut w=serde_json::json!({"song_in_title":true});
+    assert_eq!(window_caption(&w,Some("Timber")),"Timber - 888Player");
+    w["titulo"]="Mi música".into();
+    assert_eq!(window_caption(&w,Some("Timber")),"Timber - Mi música");
+    assert_eq!(window_caption(&w,None),"Mi música");
+    w["song_in_title"]=false.into();
+    assert_eq!(window_caption(&w,Some("Timber")),"Mi música");
+}
+
+#[test]
+fn channel_search_results_are_not_playable() {
+    let rows=r#"{"id":"UCiMhD4jzUqG-IgPzUmmytRQ","title":"Queen","thumbnails":[{"url":"https://yt3.ggpht.com/avatar"}]}
+{"id":"12345678901","title":"Song"}"#;
+    assert_eq!(parse(rows).len(),1);
+    let channels=music::channel_results(rows);
+    assert_eq!(channels.links.len(),1);
+    assert_eq!(channels.artwork[&channels.links[0].1],"https://yt3.ggpht.com/avatar");
+}
+#[test]
+fn artist_filter_preserves_source_tracks() {
+    let mut p=Player::default();
+    p.channel_tracks=["One","Two"].map(|title|Track{title:title.into(),..Default::default()}).to_vec();
+    p.channel_filter=" TWO ".into();
+    p.filter_channel();
+    assert_eq!(p.results[0].title,"Two");
+    assert_eq!(p.results.len(),1);
+    p.channel_filter.clear();
+    p.filter_channel();
+    assert_eq!(p.results.len(),2);
+}
+
+// Leave room for both the cover caption and at least one track.
+fn collection_height(usable:f32,share:f32)->f32 {
+    let min=96_f32.min(usable*0.5);
+    (usable*share/100.).clamp(min,usable-min)
+}
+
+#[test]
+fn channel_split_preserves_both_sections() {
+    assert_eq!(collection_height(500.,35.),175.);
+    assert_eq!(collection_height(500.,95.),404.);
+    assert_eq!(collection_height(500.,0.),96.);
+    assert_eq!(collection_height(120.,10.),60.);
+}
+
+fn album_grid(width:f32,height:f32,caption:f32,gap:Vec2)->(usize,usize,f32) {
+    let rows=(((height+gap.y)/(156.+caption+gap.y)).round() as usize).max(1);
+    let side=((height+gap.y)/rows as f32-gap.y-caption).min(width).floor().max(1.);
+    let cols=(((width+gap.x)/(side+gap.x)).floor() as usize).max(1);
+    (rows,cols,side)
+}
+
+#[test]
+fn artist_grid_only_draws_complete_rows() {
+    let gap=vec2(8.,3.);
+    for height in 60..1000 {
+        for width in [140.,441.,1200.] {
+            let (rows,cols,side)=album_grid(width,height as f32,27.,gap);
+            assert!(rows as f32*(side+27.+gap.y)-gap.y<=height as f32);
+            assert!(cols as f32*(side+gap.x)-gap.x<=width);
         }
     }
 }

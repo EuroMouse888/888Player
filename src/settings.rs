@@ -27,21 +27,24 @@ fn stable_profile(root: &Path) -> PathBuf {
     let marker = root.join("active-profile");
     let valid = |key: &str| key == "default" || (key.len()==32 && key.bytes().all(|b|b.is_ascii_hexdigit()));
     if let Ok(key) = fs::read_to_string(&marker) {
-        if valid(&key) { return root.join(key); }
+        if valid(key.trim()) && root.join(key.trim()).is_dir() { return root.join(key.trim()); }
     }
     let exe = std::env::current_exe().expect("Windows executable path");
     let digest = ring::digest::digest(&ring::digest::SHA256, exe.as_os_str().as_encoded_bytes());
     let current: String = digest.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect();
-    let key = if root.join(&current).join("preferences.dat").exists() { current } else {
-        fs::read_dir(root).into_iter().flatten().flatten().filter_map(|entry| {
-            let key=entry.file_name().into_string().ok()?;
-            if !valid(&key) || !entry.file_type().ok()?.is_dir() { return None; }
-            let time=entry.path().join("preferences.dat").metadata().ok()?.modified().ok()?;
-            Some((time,key))
-        }).max().map(|(_,key)|key).unwrap_or_else(||"default".into())
-    };
-    let _=fs::create_dir_all(root);
-    let _=fs::write(marker,&key);
+    // Prefer the existing installation. Never merge credentials across profiles.
+    let key = fs::read_dir(root).into_iter().flatten().flatten().filter_map(|entry| {
+        let key=entry.file_name().into_string().ok()?;
+        if !valid(&key) || !entry.file_type().ok()?.is_dir() { return None; }
+        let dir=entry.path();
+        let time=["preferences.dat","google.dat","lastfm.dat"].into_iter()
+            .filter_map(|name| dir.join(name).metadata().ok()?.modified().ok()).max()?;
+        Some((key==current,dir.join("preferences.dat").is_file(),time,key))
+    }).max().map(|(_,_,_,key)|key).unwrap_or_else(||"default".into());
+    if fs::create_dir_all(root.join(&key)).is_ok() {
+        let tmp=root.join(format!("active-profile-{}.tmp",std::process::id()));
+        if fs::write(&tmp,&key).is_ok() { let _=fs::rename(tmp,marker); }
+    }
     root.join(key)
 }
 pub fn read(path: &Path) -> Result<Value, String> {
@@ -369,4 +372,16 @@ fn upgrade_keeps_window_layout() {
     s.install_layout();
     assert_eq!(s.data["size"],json!([940,580]));
     assert_eq!(s.data["shared_video_layout"]["dx"],5);
+}
+
+#[cfg(windows)]
+#[test]
+fn recover_session_only_after_missing_profile() {
+    let root=std::env::temp_dir().join(format!("888-session-{}",std::process::id()));
+    let old=root.join("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(root.join("active-profile"),"default").unwrap();
+    fs::write(old.join("google.dat"),b"synthetic").unwrap();
+    assert_eq!(stable_profile(&root),old);
+    fs::remove_dir_all(root).unwrap();
 }

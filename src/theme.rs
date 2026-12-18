@@ -549,9 +549,6 @@ impl Theme {
         let v = &self.data["ventana"];
         ctx.send_viewport_cmd(ViewportCommand::Decorations(v["custom_bar"] == false));
         ctx.send_viewport_cmd(ViewportCommand::Icon(self.icon.clone()));
-        ctx.send_viewport_cmd(ViewportCommand::Title(
-            v["titulo"].as_str().unwrap_or(APP_NAME).into(),
-        ));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(
             if v["siempre_encima"] == true {
                 WindowLevel::AlwaysOnTop

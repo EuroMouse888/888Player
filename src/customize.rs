@@ -50,6 +50,7 @@ fn label(k: &str) -> &str {
         "espaciado" => "Spacing",
         "color_fondo_barra" => "Player controls background",
         "titulo" => "Title",
+        "song_in_title" => "Show current song before window title",
         "ancho" => "Width",
         "alto" => "Height",
         "transparencia" => "Transparency",
@@ -154,6 +155,7 @@ fn edit(ui: &mut Ui, k: &str, v: &mut Value) {
     if k=="vista_playlists" {return}
     ui.push_id(k, |ui| match v {
         Value::Object(fields) => {
+            if k=="ventana" { fields.entry("song_in_title").or_insert(json!(false)); }
             let old_mode = fields.get("forma").cloned();
             let shape = fields.get("forma_custom_path").cloned();
             let video = fields.get("video_path").cloned();

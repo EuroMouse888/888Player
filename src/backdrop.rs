@@ -7,55 +7,38 @@ pub struct Backdrop {
     incoming: Option<Receiver<Option<ColorImage>>>,
     began: Option<Instant>,
 }
-fn load(url: &str) -> Option<ColorImage> {
-    let bytes = if let Some(id) = url.strip_prefix(music::VIDEO) {
-        if id.len() != 11
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-        {
-            return None;
-        }
-        ["maxresdefault", "mqdefault"]
-            .into_iter()
-            .find_map(|quality| {
-                let o = cmd("curl.exe")
-                    .args([
-                        "-q",
-                        "-fsS",
-                        "--max-time",
-                        "6",
-                        &format!("https://i.ytimg.com/vi/{id}/{quality}.jpg"),
-                    ])
-                    .output()
-                    .ok()?;
-                o.status.success().then_some(o.stdout)
-            })?
+fn original_art(link:&str)->Option<String> {
+    let mut url=url::Url::parse(link).ok()?;
+    let host=url.host_str()?;
+    if url.scheme()!="https" || !(host.ends_with(".googleusercontent.com") || host.ends_with(".ggpht.com")) {return None;}
+    if let Some((path,_))=url.path().rsplit_once('=') {
+        url.set_path(&format!("{path}=s0"));
+    }
+    Some(url.into())
+}
+
+fn download_image(url:&str)->Option<::image::DynamicImage> {
+    let out=cmd("curl.exe").args(["-q","-fsS","--max-time","6","--max-filesize","33554432",url]).output().ok()?;
+    if !out.status.success() {return None;}
+    let img=::image::load_from_memory(&out.stdout).ok()?;
+    (img.width()>120).then_some(img)
+}
+
+fn load(url:&str,art:Option<&str>,limit:u32)->Option<ColorImage> {
+    let img=if let Some(id)=url.strip_prefix(music::VIDEO) {
+        if id.len()!=11 || !id.bytes().all(|c|c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_')) {return None;}
+        let album=art.and_then(original_art).and_then(|link|download_image(&link));
+        let video=["maxresdefault","sddefault","hqdefault","mqdefault"].into_iter()
+            .find_map(|quality|download_image(&format!("https://i.ytimg.com/vi/{id}/{quality}.jpg")));
+        album.into_iter().chain(video).max_by_key(|img|img.width() as u64*img.height() as u64)?
     } else if PathBuf::from(url).is_file() {
-        cmd("ffmpeg")
-            .args([
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-i",
-                url,
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=1000:-1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "mjpeg",
-                "pipe:1",
-            ])
-            .output()
-            .ok()?
-            .stdout
-    } else {
-        return None;
-    };
-    let img = ::image::load_from_memory(&bytes).ok()?.into_rgba8();
+        let out=cmd("ffmpeg").args(["-nostdin","-loglevel","error","-i",url,"-frames:v","1",
+            "-f","image2pipe","-vcodec","png","pipe:1"]).output().ok()?;
+        ::image::load_from_memory(&out.stdout).ok()?
+    } else {return None;};
+    let img=if img.width().max(img.height())>limit {
+        img.resize(limit,limit,::image::imageops::FilterType::Lanczos3)
+    } else {img}.into_rgba8();
     let img = trim_bars(img);
     Some(ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
@@ -96,7 +79,7 @@ impl Backdrop {
         self.texture.is_some() || self.previous.is_some()
     }
 
-    pub fn draw(&mut self, ctx: &Context, data: &Value, theme: &theme::Theme, current: Option<&Track>) {
+    pub fn draw(&mut self, ctx: &Context, data: &Value, theme: &theme::Theme, current: Option<&Track>, covers:&covers::Covers) {
         if data["art_background"] != true || current.is_none() {
             *self = Self::default();
             return;
@@ -107,9 +90,11 @@ impl Backdrop {
             let url = self.url.clone();
             let (tx, rx) = channel();
             self.incoming = Some(rx);
+            let art=covers.artwork.get(&url).cloned();
+            let limit=ctx.input(|i|i.max_texture_side) as u32;
             let repaint = ctx.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(load(&url));
+                let _ = tx.send(load(&url,art.as_deref(),limit));
                 repaint.request_repaint();
             });
         }
@@ -134,7 +119,9 @@ impl Backdrop {
         }
         let opacity = data["artwork_by_theme"][&theme.name]["art_opacity"].as_f64().unwrap_or(0.07) as f32;
         let draw = |tex: &TextureHandle, alpha: f32| {
-            let uv = Rect::from_min_max(pos2(0.,0.),pos2(1.,1.));
+            let size=tex.size_vec2();
+            let scale=(rect.width()/size.x).max(rect.height()/size.y);
+            let uv=Rect::from_center_size(pos2(0.5,0.5),rect.size()/(size*scale));
             painter.image(
                 tex.id(),
                 rect,
@@ -161,13 +148,39 @@ impl Backdrop {
 // JPEG padding is rarely pure black. Ignore isolated compression specks.
 fn trim_bars(img: ::image::RgbaImage) -> ::image::RgbaImage {
     let (w,h) = img.dimensions();
-    let dark = |x,y| img.get_pixel(x,y).0[..3].iter().all(|&v|v<29);
-    let col = |x| (0..h).filter(|&y| !dark(x,y)).take((h/50+1) as usize).count() as u32 <= h/50;
-    let row = |y| (0..w).filter(|&x| !dark(x,y)).take((w/50+1) as usize).count() as u32 <= w/50;
-    let dx=(0..w/3).take_while(|&x|col(x)&&col(w-1-x)).count() as u32;
-    let dy=(0..h/3).take_while(|&y|row(y)&&row(h-1-y)).count() as u32;
-    if dx<2 && dy<2 { return img; }
-    ::image::imageops::crop_imm(&img,dx,dy,w-2*dx,h-2*dy).to_image()
+    if w<8 || h<8 { return img; }
+    // YouTube pads square album covers with solid colors sampled from the art.
+    // Compare each side to its own edge, independent of brightness.
+    if w>h && (w-h)/2>=8 {
+        let pad=(w-h)/2;
+        let uniform=|right:bool| {
+            let at=|x,y|img.get_pixel(if right {w-1-x} else {x},y).0;
+            let base=at(2,h/2);
+            let mut matching=0;
+            for i in 1..=16 {
+                for j in 1..=32 {
+                    let px=at(i*(pad-3)/16,j*h/33);
+                    if (0..3).all(|c|px[c].abs_diff(base[c])<=22) {matching+=1;}
+                }
+            }
+            matching>=460
+        };
+        if img.get_pixel(2,h/2).0[..3].iter().any(|&v|v>40) && uniform(false) && uniform(true) {
+            return ::image::imageops::crop_imm(&img,pad+2,2,h-4,h-4).to_image();
+        }
+    }
+    // Scan each edge separately. Ignore JPEG noise and small overlays.
+    let dark=|x,y|img.get_pixel(x,y).0[..3].iter().all(|&v|v<=40);
+    let edges=|len:u32, span:u32, pixel:&dyn Fn(u32,u32)->bool| {
+        let bar=|x| (0..span).filter(|&y|!pixel(x,y)).take((span/12+1) as usize).count() as u32<=span/12;
+        let left=(0..len/2).take_while(|&x|bar(x)).count() as u32;
+        let right=(0..len/2).take_while(|&x|bar(len-1-x)).count() as u32;
+        if left+right>=len*3/4 || left.max(right)<2 {(0,0)} else {(left,right)}
+    };
+    let (l,r)=edges(w,h,&dark);
+    let (t,b)=edges(h,w-l-r,&|y,x|dark(x+l,y));
+    if l+r+t+b==0 {return img;}
+    ::image::imageops::crop_imm(&img,l,t,w-l-r,h-t-b).to_image()
 }
 #[test]
 fn square_art_with_compressed_bars() {
@@ -175,4 +188,28 @@ fn square_art_with_compressed_bars() {
         ::image::Rgba(if (35..125).contains(&x) || y==40 {[240;4]} else {[22;4]})
     });
     assert_eq!(trim_bars(img).dimensions(),(90,90));
+}
+
+#[test]
+fn uneven_thumbnail_edges() {
+    let img=::image::RgbaImage::from_fn(160,90,|x,y| {
+        ::image::Rgba(if (32..122).contains(&x) || y<5 {[240;4]} else {[35;4]})
+    });
+    assert_eq!(trim_bars(img).dimensions(),(90,90));
+    assert_eq!(trim_bars(::image::RgbaImage::new(160,90)).dimensions(),(160,90));
+}
+
+#[test]
+fn colored_youtube_padding() {
+    let img=::image::RgbaImage::from_fn(160,90,|x,_|::image::Rgba(
+        if x<35 {[42,44,74,255]} else if x>=125 {[50,52,80,255]} else {[220;4]}));
+    let out=trim_bars(img);
+    assert_eq!(out.width(),out.height());
+    assert!(out.pixels().all(|p|p.0==[220;4]));
+}
+
+#[test]
+fn native_artwork_size() {
+    assert_eq!(original_art("https://lh3.googleusercontent.com/cover=w120-h120-l90-rj").as_deref(),Some("https://lh3.googleusercontent.com/cover=s0"));
+    assert!(original_art("https://other.example/cover=w120").is_none());
 }

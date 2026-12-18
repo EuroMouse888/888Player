@@ -279,7 +279,12 @@ impl Player {
                 .cache
                 .insert(self.section.clone(), (Instant::now(), p.clone()));
         }
-        self.results = if is_radio { tracks } else { p.tracks };
+        if channel_id(&self.section) {
+            self.channel_tracks=p.tracks;
+            self.filter_channel();
+        } else {
+            self.results = if is_radio { tracks } else { p.tracks };
+        }
         self.links = p.links;
         self.suggestions = if self.section.starts_with("VL") {
             p.suggestions.clone()
