@@ -119,9 +119,7 @@ impl Backdrop {
         }
         let opacity = data["artwork_by_theme"][&theme.name]["art_opacity"].as_f64().unwrap_or(0.07) as f32;
         let draw = |tex: &TextureHandle, alpha: f32| {
-            let size=tex.size_vec2();
-            let scale=(rect.width()/size.x).max(rect.height()/size.y);
-            let uv=Rect::from_center_size(pos2(0.5,0.5),rect.size()/(size*scale));
+            let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
             painter.image(
                 tex.id(),
                 rect,

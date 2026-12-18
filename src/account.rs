@@ -41,7 +41,7 @@ impl Account {
             (v["browser"].as_u64().unwrap_or(0) as usize).min(google::BROWSERS.len() - 1);
         self.client = field("client");
         self.secret = field("secret");
-        self.save_login = v["save_login"].as_bool().unwrap_or(false);
+        self.save_login = v["save_login"].as_bool().unwrap_or(true);
         self.auto = v["auto"].as_bool().unwrap_or(true);
         self.saved = v["saved"].as_array().cloned().unwrap_or_default();
         self.active = v["active"]
@@ -224,7 +224,7 @@ impl Player {
                 Ok((name, session, source)) => {
                     let restoring = self.account.mode == "restore";
                     self.clear_account();
-                    if self.account.save_login || self.account.mode == "saved" {
+                    if restoring || self.account.save_login || self.account.mode == "saved" {
                         self.account.remember(&name, session.as_ref(), source.as_ref());
                     } else {
                         self.account.active = None;

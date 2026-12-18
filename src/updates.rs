@@ -17,6 +17,7 @@ pub struct Updater {
     task: Option<Receiver<UpdateResult>>,
     status: String,
     repo: String,
+    pending: Option<PathBuf>,
 }
 
 fn numbers(v: &str) -> Vec<u64> {
@@ -151,25 +152,21 @@ impl Updater {
             self.status = format!("Update failed: {e}");
             return;
         }
-        let Ok(current) = std::env::current_exe() else {
-            self.status = "Update downloaded to the updates folder".into();
-            return;
-        };
-        // Replace the running exe from a detached script so Windows lets go of it.
-        let script = dir.join("install.cmd");
-        let body = format!(
-            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\ncopy /Y \"{}\" \"{}\" >nul\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
-            target.display(), current.display(), current.display()
-        );
-        if std::fs::write(&script, body).is_err()
-            || cmd("cmd").args(["/c", "start", "", "/min", &script.to_string_lossy()])
-                .spawn().is_err()
-        {
-            self.status = format!("Update downloaded to {}", target.display());
-            return;
-        }
-        self.status = format!("Installing {tag}...");
-        std::process::exit(0);
+        self.pending = Some(target);
+        self.status = format!("{tag} will install when you close 888Player.");
+    }
+
+    pub fn install_on_exit(&mut self) {
+        let Some(target) = self.pending.take() else { return };
+        let Ok(current) = std::env::current_exe() else { return };
+        // Pass paths as data and wait for Windows to release the executable.
+        let _ = cmd("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "Wait-Process -Id $env:PLAYER_PID -ErrorAction SilentlyContinue; Copy-Item -LiteralPath $env:PLAYER_UPDATE -Destination $env:PLAYER_EXE -Force"])
+            .env("PLAYER_PID", std::process::id().to_string())
+            .env("PLAYER_UPDATE", target)
+            .env("PLAYER_EXE", current)
+            .spawn();
     }
     pub fn ui(&mut self, ui: &mut Ui, settings: &mut settings::Settings) {
         let mut enabled = settings.data["updates"]["enabled"].as_bool().unwrap_or(true);
@@ -185,7 +182,7 @@ impl Updater {
             settings.changed = Some(Instant::now());
             self.enabled = enabled;
         }
-        if ui.checkbox(&mut auto, "Download and install updates automatically").clicked() {
+        if ui.checkbox(&mut auto, "Download and install on exit updates automatically").clicked() {
             settings.data["updates"]["auto"] = auto.into();
             settings.changed = Some(Instant::now());
             self.auto = auto;
@@ -207,7 +204,7 @@ impl Updater {
             if ui.button("Check now").clicked() {
                 self.check()
             }
-            if self.found.is_some() && ui.button("Download and install").clicked() {
+            if self.found.is_some() && ui.button("Download and install on exit").clicked() {
                 self.install()
             }
         });

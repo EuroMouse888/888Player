@@ -200,7 +200,11 @@ impl Drop for Player {
         self.persist(true);
         self.lastfm.finish_history();
         self.lastfm.save_fields();
-        self.stop()
+        self.stop();
+        #[cfg(all(windows,feature="distribution"))]
+        if self.settings.error.is_empty() {
+            self.updates.install_on_exit();
+        }
     }
 }
 impl Player {

@@ -176,7 +176,7 @@ Each checkbox is independent. Turning one off keeps existing files. Choose a fol
 
 Open **Google account** to sign in through the private YouTube Music window. Other options include a session JSON file, pasted session data and Google OAuth. Treat session exports like passwords.
 
-1. Enable **Remember new sign-ins on this PC** before signing in if you want to keep the account.
+1. **Remember new sign-ins on this PC** defaults to on for new profiles. Existing choices are preserved. Enable it before signing in to keep the account.
 2. Leave **Reconnect last account on startup** enabled to resume automatically after updates. A revoked or expired session may require a new sign-in.
 3. Switch between saved accounts, refresh playlists, open liked videos, sign out or use **Forget** to remove a saved entry. Use **Hide account name on main screen** before recording a showcase.
 
@@ -222,7 +222,7 @@ When **Playback tools** appears, review the missing components and choose **Inst
 
 ## Updates and local data
 
-Go to **Customize → Updates** to check manually or turn automatic installation off. New installations check shortly after launch and every six hours. Leave the repository set to `EuroMouse888/888Player`.
+Downloaded updates install when you close the player. Go to **Customize → Updates** to check manually or turn automatic installation off. New installations check shortly after launch and every six hours. Leave the repository set to `EuroMouse888/888Player`.
 
 Settings, account data and caches live under `%LOCALAPPDATA%\888Player`. Keep that folder private. Downloads go to the location selected in **Customize → General**.
 
