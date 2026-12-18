@@ -1,6 +1,6 @@
 # Rust and release output
 /target/
-/dist/
+/dist/*
 /release/
 *.exe
 *.dll
@@ -9,6 +9,8 @@
 *.lib
 *.zip
 *.7z
+!/dist/888Player.exe
+!/dist/888Player-v*-windows-x64.zip
 
 # Runtime data, caches, logs and downloads
 *.WebView2/
