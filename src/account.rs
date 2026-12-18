@@ -30,7 +30,7 @@ pub struct Account {
 impl Account {
     pub fn preferences(&self) -> Value {
         json!({"cookies":self.cookies,"file":self.file,"json":self.json,"browser":self.browser,
-"client":self.client,"secret":self.secret,"saved":self.saved,"active":self.active,"auto":self.auto})
+"client":self.client,"secret":self.secret,"saved":self.saved,"active":self.active,"auto":self.auto,"save_login":self.save_login})
     }
     pub fn restore_preferences(&mut self, v: &Value) {
         let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
@@ -41,7 +41,8 @@ impl Account {
             (v["browser"].as_u64().unwrap_or(0) as usize).min(google::BROWSERS.len() - 1);
         self.client = field("client");
         self.secret = field("secret");
-        self.auto = v["auto"].as_bool().unwrap_or(false);
+        self.save_login = v["save_login"].as_bool().unwrap_or(false);
+        self.auto = v["auto"].as_bool().unwrap_or(true);
         self.saved = v["saved"].as_array().cloned().unwrap_or_default();
         self.active = v["active"]
             .as_u64()
@@ -250,7 +251,9 @@ impl Player {
         let mut open = self.account.open;
         desktop::dialog(ctx, "Google account", &mut open, [535., 660.], |ui| {
             if self.account.task.is_none() {
-                ui.checkbox(&mut self.account.save_login, "Remember new sign-ins on this PC");
+                if ui.checkbox(&mut self.account.save_login, "Remember new sign-ins on this PC").changed() && self.account.save_login {
+                    self.account.auto = true;
+                }
             }
             if self.account.name.is_empty() && self.account.task.is_none() {
                 if ui
@@ -460,6 +463,7 @@ impl Player {
 fn saved_accounts_roundtrip() {
     let mut a = Account::default();
     a.auto = true;
+    a.save_login = true;
     a.browser = 3;
     a.client = "test-client".into();
     let session = Session::new(json!({"refresh_token":"synthetic"}));
@@ -469,7 +473,7 @@ fn saved_accounts_roundtrip() {
     b.restore_preferences(&a.preferences());
     assert_eq!(b.active, Some(1));
     assert_eq!(b.browser, 3);
-    assert!(b.auto);
+    assert!(b.auto && b.save_login);
     assert_eq!(b.saved[0]["oauth"]["refresh_token"], "synthetic");
     assert_eq!(b.saved[1]["music"]["cookie"], "synthetic");
     b.selected = Some(0);

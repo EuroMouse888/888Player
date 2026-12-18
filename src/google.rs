@@ -856,3 +856,17 @@ impl Session {
         result
     }
 }
+
+impl Session {
+    pub fn playlist_privacy(&self,id:&str)->R<String> {
+        let v=self.api(&format!("playlists?part=status&id={id}"),None)?;
+        v["items"][0]["status"]["privacyStatus"].as_str().map(String::from).ok_or_else(||"Privacy unavailable".into())
+    }
+    pub fn move_track(&self,id:&str,item:&str,video:&str,position:usize)->R<String> {
+        let key=item.strip_prefix("google-").ok_or("Reload this playlist first")?;
+        let body=json!({"id":key,"snippet":{"playlistId":id,"position":position,"resourceId":{"kind":"youtube#video","videoId":video}}});
+        let v=request(&format!("{API}/playlistItems?part=snippet"),&self.token()?,Some(body.to_string()),Some("PUT"))?;
+        if v["id"].as_str()==Some(key) {Ok("Playlist order saved".into())}
+        else {Err("YouTube did not confirm the move".into())}
+    }
+}

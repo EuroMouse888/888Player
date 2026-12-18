@@ -1,7 +1,6 @@
 use super::*;
 use serde_json::json;
 
-#[derive(Clone)]
 pub struct Editor {
     pub id: String,
     original: String,
@@ -9,6 +8,9 @@ pub struct Editor {
     description: String,
     replace_description: bool,
     privacy: &'static str,
+    original_privacy: &'static str,
+    lookup: Option<Receiver<Result<String,String>>>,
+    lookup_failed: bool,
     pub cover: String,
 }
 impl Editor {
@@ -16,7 +18,7 @@ impl Editor {
         Self {
             id: id.trim_start_matches("VL").into(), original: name.into(),
             title: name.into(), description: String::new(), replace_description: false,
-            privacy: "", cover: String::new(),
+            privacy: "", original_privacy: "", lookup: None, lookup_failed:false, cover: String::new(),
         }
     }
     pub fn changes(&self) -> Value {
@@ -27,7 +29,7 @@ impl Editor {
         if self.replace_description {
             v["description"] = json!(self.description);
         }
-        if !self.privacy.is_empty() {
+        if !self.privacy.is_empty() && self.privacy != self.original_privacy {
             v["privacyStatus"] = json!(self.privacy);
         }
         v
@@ -36,6 +38,31 @@ impl Editor {
 impl Player {
     pub fn playlist_editor(&mut self, ctx: &Context) {
         let Some(mut edit) = self.playlist_edit.take() else { return };
+        if edit.lookup.is_none() && edit.original_privacy.is_empty() && !edit.lookup_failed {
+            let session = self.account.google.clone();
+            let id = edit.id.clone();
+            let (tx,rx)=channel();
+            edit.lookup=Some(rx);
+            let repaint=ctx.clone();
+            std::thread::spawn(move || {
+                let _=tx.send(match session {
+                    Some(g)=>g.playlist_privacy(&id),
+                    None=>music::playlist_privacy(&id),
+                });
+                repaint.request_repaint();
+            });
+        }
+        if let Some(result)=edit.lookup.as_ref().map(|r|r.try_recv()) {
+            if !matches!(result,Err(std::sync::mpsc::TryRecvError::Empty)) {
+                edit.lookup=None;
+                let level = result.ok().and_then(|v|v.ok()).unwrap_or_default();
+                edit.original_privacy = match level.to_ascii_lowercase().as_str() {
+                    "private"=>"private","public"=>"public","unlisted"=>"unlisted",_=>""
+                };
+                edit.privacy=edit.original_privacy;
+                edit.lookup_failed=edit.privacy.is_empty();
+            }
+        }
         let mut open = true;
         let mut save = false;
         let mut cover_window = false;
@@ -45,11 +72,16 @@ impl Player {
             ui.checkbox(&mut edit.replace_description, "Replace description (empty clears it)");
             if edit.replace_description { ui.text_edit_multiline(&mut edit.description); }
             ui.label("Privacy");
-            ui.horizontal(|ui| {
-                for (value, label) in [("", "Unchanged"), ("private","Private"), ("unlisted","Unlisted"), ("public","Public")] {
+            if edit.lookup.is_some() {ui.spinner();}
+            if edit.lookup_failed {
+                ui.label("Could not read the current privacy from YouTube.");
+                if ui.button("Retry").clicked() {edit.lookup_failed=false;}
+            }
+            ui.add_enabled_ui(!edit.original_privacy.is_empty(),|ui| ui.horizontal(|ui| {
+                for (value, label) in [("private","Private"), ("unlisted","Unlisted"), ("public","Public")] {
                     ui.selectable_value(&mut edit.privacy, value, label);
                 }
-            });
+            }));
             ui.separator();
             if self.account.google.is_some() {
                 ui.horizontal(|ui| {
@@ -100,6 +132,9 @@ fn edit_keeps_unspecified_fields() {
     let mut e = Editor::new("Original", "VLPL123");
     assert_eq!(e.id, "PL123");
     assert_eq!(e.changes(), json!({}));
+    e.original_privacy="private";
+    e.privacy="private";
+    assert_eq!(e.changes(),json!({}));
     e.replace_description = true;
     e.privacy = "unlisted";
     assert_eq!(e.changes(), json!({"description":"","privacyStatus":"unlisted"}));

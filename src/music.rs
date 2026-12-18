@@ -875,3 +875,30 @@ pub fn edit_playlist(id: &str, changes: Value) -> Result<String> {
         Err("YouTube did not confirm the edit. Check playlist ownership.".into())
     }
 }
+
+fn privacy_from_header(v:&Value) -> Option<String> {
+    if let Some(p) = v["musicPlaylistEditHeaderRenderer"]["privacy"].as_str() {
+        return Some(p.to_owned());
+    }
+    match v {
+        Value::Object(m)=>m.values().find_map(privacy_from_header),
+        Value::Array(a)=>a.iter().find_map(privacy_from_header),
+        _=>None,
+    }
+}
+pub fn playlist_privacy(id:&str) -> Result<String> {
+    let v=post("browse",json!({"browseId":format!("VL{id}")}),true)?;
+    privacy_from_header(&v).ok_or_else(||"Privacy unavailable".into())
+}
+pub fn move_track(id:&str,item:&str,before:Option<&str>) -> Result<String> {
+    let mut action=json!({"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":item});
+    if let Some(next)=before { action["movedSetVideoIdSuccessor"]=json!(next); }
+    let v=post("browse/edit_playlist",json!({"playlistId":id,"actions":[action]}),true)?;
+    if v["status"]=="STATUS_SUCCEEDED" {Ok("Playlist order saved".into())}
+    else {Err("YouTube rejected the move. Check playlist ownership.".into())}
+}
+#[test]
+fn reads_playlist_privacy() {
+    assert_eq!(privacy_from_header(&json!({"header":{"editHeader":{"musicPlaylistEditHeaderRenderer":{"privacy":"UNLISTED"}}}})).as_deref(),Some("UNLISTED"));
+    assert!(privacy_from_header(&json!({})).is_none());
+}

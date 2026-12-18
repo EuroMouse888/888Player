@@ -184,7 +184,7 @@ updates:updates::Updater,
     shuffle: bool,
     radio_unheard: bool,
     status: String,
-    drag: Option<usize>,
+    drag: Option<(usize, bool, String)>,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -485,6 +485,32 @@ impl Player {
             }
         }
         self.status = error
+    }
+    fn move_playlist_track(&mut self, from:usize, to:usize) {
+        let Some(id)=self.section.strip_prefix("VL").filter(|id|id.starts_with("PL")).map(String::from) else {return};
+        if self.account.name.is_empty() { self.account.open=true; return; }
+        if self.pending_change.is_some() || self.page.is_some() || self.account.task.is_some() {
+            self.status="Wait for the playlist to finish loading".into(); return;
+        }
+        let Some(track)=self.results.get(from) else {return};
+        if to>=self.results.len() {return;}
+        let item=track.set_video.clone();
+        let video=track.url.strip_prefix(music::VIDEO).unwrap_or_default().to_owned();
+        let next=successor(from,to,self.results.len()).map(|i|self.results[i].set_video.clone());
+        let session=self.account.google.clone();
+        if item.is_empty() || next.as_deref()==Some("") || video.is_empty() ||
+            (session.is_some() && self.results.iter().any(|t|!t.set_video.starts_with("google-"))) {
+            self.status="Cannot reorder this playlist. Reload it and check edit access.".into();return;
+        }
+        let (tx,rx)=channel();
+        self.pending_change=Some(rx);
+        self.status="Saving playlist order on YouTube…".into();
+        std::thread::spawn(move || {
+            let _=tx.send(match session {
+                Some(g)=>g.move_track(&id,&item,&video,to),
+                None=>music::move_track(&id,&item,next.as_deref()),
+            });
+        });
     }
     fn poll(&mut self) {
         if let Some(result) = self.pending_change.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -1390,6 +1416,16 @@ self.downloader.poll();
                 if !grouped && (playlist_view || if self.show_queue { !self.queue.is_empty() } else { !self.results.is_empty() }) {
                 ScrollArea::vertical().id_salt(("tracks", &self.section, self.show_queue)).show_viewport(ui, |ui, viewport| {
                     let list = if self.show_queue { &self.queue } else { &self.results };
+                    if self.drag.is_some() && ui.input(|i|i.pointer.primary_down()) {
+                        let clip=ui.clip_rect();
+                        if let Some(pos)=ui.input(|i|i.pointer.hover_pos()).filter(|p|clip.contains(*p)) {
+                            let speed=if pos.y<clip.top()+28. { 1. } else if pos.y>clip.bottom()-28. { -1. } else { 0. };
+                            if speed!=0. {
+                                ui.scroll_with_delta(vec2(0.,speed*ui.input(|i|i.stable_dt.min(0.05))*450.));
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
                     let stride = row + ui.spacing().item_spacing.y;
                     let first = ((viewport.min.y / stride) as usize).min(list.len());
                     let end = ((viewport.max.y / stride).ceil() as usize + 1).min(list.len());
@@ -1532,10 +1568,17 @@ self.downloader.poll();
                                     action = Some((i, false))
                                 }
                             }
-                            if self.show_queue && r.drag_started() {
-                                self.drag = Some(i)
+                            if r.drag_started() && (self.show_queue || (self.section.starts_with("VLPL") && self.page.is_none())) {
+                                self.drag = Some((i,self.show_queue,self.section.clone()))
                             }
                             if r.contains_pointer() {
+                                if let Some((from,queue,section))=&self.drag {
+                                    if *queue==self.show_queue && section==&self.section && *from!=i {
+                                        let y=if *from<i {rect.bottom()-1.} else {rect.top()+1.};
+                                        paint.line_segment([pos2(rect.left(),y),pos2(rect.right(),y)],Stroke::new(2_f32,ui.visuals().selection.stroke.color));
+                                        ctx.set_cursor_icon(CursorIcon::Grabbing);
+                                    }
+                                }
                                 target = Some(i)
                             }
                             song_menu.show(
@@ -1613,8 +1656,10 @@ self.downloader.poll();
                     self.change(action, id)
                 }
                 if ctx.input(|i| i.pointer.any_released()) {
-                    if let (Some(a), Some(b)) = (self.drag.take(), target) {
-                        if self.show_queue && a < self.queue.len() {
+                    if let (Some((a,queue,section)), Some(b)) = (self.drag.take(), target) {
+                        if !queue && !self.show_queue && self.section==section && a!=b {
+                            self.move_playlist_track(a,b);
+                        } else if queue && self.show_queue && a < self.queue.len() && b < self.queue.len() && a!=b {
                             self.library.follow = false;
                             let item = self.queue.remove(a);
                             self.queue.insert(b, item);
@@ -2264,4 +2309,23 @@ fn empty_queue_stops_playback_without_editing_playlist() {
     p.clear_queue();
     assert!(p.queue.is_empty() && p.source.is_empty() && !p.library.follow);
     assert_eq!((p.index,p.offset,p.results.len()),(0,0.,1));
+}
+
+// YouTube Music moves an item immediately before its new successor.
+fn successor(from:usize,to:usize,len:usize)->Option<usize> {
+    let index=if from<to {to+1} else {to};
+    (index<len).then_some(index)
+}
+#[test]
+fn move_successor_matches_requested_position() {
+    for from in 0..6 {
+        for to in 0..6 {
+            if from==to {continue;}
+            let mut rows:Vec<_>=(0..6).collect();
+            let moved=rows.remove(from);
+            let dest=successor(from,to,6).map(|id|rows.iter().position(|v|*v==id).unwrap()).unwrap_or(rows.len());
+            rows.insert(dest,moved);
+            assert_eq!(rows[to],from);
+        }
+    }
 }

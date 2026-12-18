@@ -385,12 +385,6 @@ impl LastFm {
                 ),
             );
             ui.weak("By default, plays count after half the song or 4 minutes, whichever comes first. Tracks of 30 seconds or less are skipped.");
-            ui.horizontal_wrapped(|ui|{
-                if ui.button("Local only").clicked(){local=true;lm=true;remote=false;fm=false}
-                if ui.button("Last.fm only").clicked(){local=false;lm=false;remote=true;fm=true}
-                if ui.button("Both").clicked(){local=true;lm=true;remote=true;fm=true}
-                if ui.button("Disable all").clicked(){local=false;lm=false;remote=false;fm=false}
-            });
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Choose folder…").clicked() {
                     if let Some(path) = chooser::choose_dir() {

@@ -15,14 +15,34 @@ pub fn location(file: &str) -> PathBuf {
             .expect("Windows app data directory"),
     )
     .join("888Player");
-    // Copies in separate directories must never inherit an account.
     if matches!(file, "preferences.dat" | "google.dat" | "lastfm.dat" | "LastFmWeb") {
-        let exe = std::env::current_exe().expect("Windows executable path");
-        let digest = ring::digest::digest(&ring::digest::SHA256, exe.as_os_str().as_encoded_bytes());
-        let key: String = digest.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect();
-        return base.join("profiles").join(key).join(file);
+        static PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        return PROFILE.get_or_init(|| stable_profile(&base.join("profiles"))).join(file);
     }
     base.join(file)
+}
+#[cfg(windows)]
+fn stable_profile(root: &Path) -> PathBuf {
+    // Keep using the selected encrypted directory even if the executable moves.
+    let marker = root.join("active-profile");
+    let valid = |key: &str| key == "default" || (key.len()==32 && key.bytes().all(|b|b.is_ascii_hexdigit()));
+    if let Ok(key) = fs::read_to_string(&marker) {
+        if valid(&key) { return root.join(key); }
+    }
+    let exe = std::env::current_exe().expect("Windows executable path");
+    let digest = ring::digest::digest(&ring::digest::SHA256, exe.as_os_str().as_encoded_bytes());
+    let current: String = digest.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let key = if root.join(&current).join("preferences.dat").exists() { current } else {
+        fs::read_dir(root).into_iter().flatten().flatten().filter_map(|entry| {
+            let key=entry.file_name().into_string().ok()?;
+            if !valid(&key) || !entry.file_type().ok()?.is_dir() { return None; }
+            let time=entry.path().join("preferences.dat").metadata().ok()?.modified().ok()?;
+            Some((time,key))
+        }).max().map(|(_,key)|key).unwrap_or_else(||"default".into())
+    };
+    let _=fs::create_dir_all(root);
+    let _=fs::write(marker,&key);
+    root.join(key)
 }
 pub fn read(path: &Path) -> Result<Value, String> {
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
@@ -73,7 +93,7 @@ impl Settings {
     }
     pub fn theme(&self) -> theme::Theme {
         if let Some(name) = self.data["theme"].as_str() {
-            if theme_picker::default_alias(name) {return theme::Theme::load("DefaultTheme");}
+            if theme_picker::hidden(name) || theme_picker::default_alias(name) {return theme::Theme::load("DefaultTheme");}
             if !name.contains(['/', '\\', ':'])
                 && name != ".."
                 && theme::root()
@@ -90,7 +110,9 @@ impl Settings {
     pub fn install_layout(&mut self) {
         if self.data["layout_101"] == true { return; }
         self.data["layout_101"] = true.into();
-        self.data["size"] = json!([1364,838]);
+        self.changed=Some(Instant::now());
+        if !self.data["size"].is_array() { self.data["size"] = json!([1364,838]); }
+        if self.data["shared_video_layout"].is_object() { return; }
         self.data["shared_video_layout"] = json!({
             "width":1364,"height":838,"dx":980,"dy":414,"w":384,"h":288
         });
@@ -319,4 +341,32 @@ fn layout_101_applies_once() {
     s.data["size"]=json!([900,600]);
     s.install_layout();
     assert_eq!(s.data["size"],json!([900,600]));
+}
+
+#[cfg(windows)]
+#[test]
+fn upgrade_keeps_selected_profile() {
+    let root=std::env::temp_dir().join(format!("888-upgrade-test-{}",std::process::id()));
+    let old=root.join("0123456789abcdef0123456789abcdef");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("preferences.dat"),b"synthetic").unwrap();
+    assert_eq!(stable_profile(&root),old);
+    let other=root.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("preferences.dat"),b"synthetic").unwrap();
+    assert_eq!(stable_profile(&root),old);
+    for dir in [old,other] {
+        fs::remove_file(dir.join("preferences.dat")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    fs::remove_file(root.join("active-profile")).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+#[test]
+fn upgrade_keeps_window_layout() {
+    let mut s=Settings::default();
+    s.data=json!({"size":[940,580],"shared_video_layout":{"dx":5}});
+    s.install_layout();
+    assert_eq!(s.data["size"],json!([940,580]));
+    assert_eq!(s.data["shared_video_layout"]["dx"],5);
 }

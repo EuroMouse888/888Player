@@ -1,10 +1,10 @@
 # Releasing 888Player
 
-For v1.0.1, push the updated source, Cargo files, workflow and both distribution files to main. The workflow derives the tag from Cargo.toml, checks the ZIP against the executable, LICENSE and docs/INSTALL.md, and creates the GitHub release or replaces its matching assets. Do not also push a tag for this route. To retry, open Actions → Release → Run workflow on main.
+For v1.0.2, push the updated source, Cargo files, workflow and both distribution files to main. The workflow derives the tag from Cargo.toml, checks the ZIP against the executable, LICENSE and docs/INSTALL.md, and creates the GitHub release or replaces its matching assets. Do not also push a tag for this route. To retry, open Actions → Release → Run workflow on main.
 
 ```powershell
 git add Cargo.toml Cargo.lock src README.md docs .github/workflows/release.yml dist
-git commit -m "Release v1.0.1"
+git commit -m "Release v1.0.2"
 git push origin main
 ```
 

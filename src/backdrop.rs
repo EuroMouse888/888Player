@@ -56,12 +56,7 @@ fn load(url: &str) -> Option<ColorImage> {
         return None;
     };
     let img = ::image::load_from_memory(&bytes).ok()?.into_rgba8();
-    // Remove paired black bars baked into the thumbnail.
-    let (w, h) = img.dimensions();
-    let dark = |x, y| img.get_pixel(x, y).0[..3].iter().all(|&c| c < 20);
-    let dx = (0..w / 3).take_while(|&x| (0..h).all(|y| dark(x, y) && dark(w-1-x, y))).count() as u32;
-    let dy = (0..h / 3).take_while(|&y| (0..w).all(|x| dark(x, y) && dark(x, h-1-y))).count() as u32;
-    let img = ::image::imageops::crop_imm(&img, dx, dy, w-2*dx, h-2*dy).to_image();
+    let img = trim_bars(img);
     Some(ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
@@ -139,10 +134,7 @@ impl Backdrop {
         }
         let opacity = data["artwork_by_theme"][&theme.name]["art_opacity"].as_f64().unwrap_or(0.07) as f32;
         let draw = |tex: &TextureHandle, alpha: f32| {
-            let size = tex.size_vec2();
-            let scale = (rect.width() / size.x).max(rect.height() / size.y);
-            let visible = rect.size() / (size * scale);
-            let uv = Rect::from_min_size(pos2((1.0 - visible.x) * 0.5, 0.0), visible);
+            let uv = Rect::from_min_max(pos2(0.,0.),pos2(1.,1.));
             painter.image(
                 tex.id(),
                 rect,
@@ -164,4 +156,23 @@ impl Backdrop {
         };
         painter.rect_filled(rect, 0., tint(data, theme).linear_multiply(opacity * strength));
     }
+}
+
+// JPEG padding is rarely pure black. Ignore isolated compression specks.
+fn trim_bars(img: ::image::RgbaImage) -> ::image::RgbaImage {
+    let (w,h) = img.dimensions();
+    let dark = |x,y| img.get_pixel(x,y).0[..3].iter().all(|&v|v<29);
+    let col = |x| (0..h).filter(|&y| !dark(x,y)).take((h/50+1) as usize).count() as u32 <= h/50;
+    let row = |y| (0..w).filter(|&x| !dark(x,y)).take((w/50+1) as usize).count() as u32 <= w/50;
+    let dx=(0..w/3).take_while(|&x|col(x)&&col(w-1-x)).count() as u32;
+    let dy=(0..h/3).take_while(|&y|row(y)&&row(h-1-y)).count() as u32;
+    if dx<2 && dy<2 { return img; }
+    ::image::imageops::crop_imm(&img,dx,dy,w-2*dx,h-2*dy).to_image()
+}
+#[test]
+fn square_art_with_compressed_bars() {
+    let img=::image::RgbaImage::from_fn(160,90,|x,y| {
+        ::image::Rgba(if (35..125).contains(&x) || y==40 {[240;4]} else {[22;4]})
+    });
+    assert_eq!(trim_bars(img).dimensions(),(90,90));
 }

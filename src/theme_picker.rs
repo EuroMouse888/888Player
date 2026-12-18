@@ -51,6 +51,10 @@ fn preview(name: String, data: &Value, custom: &Value) -> Row {
     }
 }
 
+pub fn hidden(name: &str) -> bool {
+    ["euromouse888","prueba","prueba1"].iter().any(|n|name.eq_ignore_ascii_case(n))
+}
+
 pub fn rows(settings: &Value) -> Vec<Row> {
     let mut names = vec!["DefaultTheme".to_string()];
     names.extend(presets::COLLECTION.iter().map(|p| p.name.to_owned()));
@@ -59,7 +63,7 @@ pub fn rows(settings: &Value) -> Vec<Row> {
             .flatten()
             .filter(|d| d.path().join("theme.json").is_file())
             .map(|d| d.file_name().to_string_lossy().into_owned())
-            .filter(|s| !default_alias(s) && !names.iter().any(|n| n.eq_ignore_ascii_case(s)))
+            .filter(|s| !hidden(s) && !default_alias(s) && !names.iter().any(|n| n.eq_ignore_ascii_case(s)))
             .collect();
         extra.sort_by_key(|s| s.to_lowercase());
         names.extend(extra);

@@ -24,7 +24,7 @@ pub struct Art {
 }
 impl Art {
     fn load(path: PathBuf, rect: Option<Rect>) -> Self {
-        let (tx, frames) = sync_channel(2);
+        let (tx, frames) = sync_channel(1);
         std::thread::spawn(move || {
             let send = |img: ::image::RgbaImage, delay| {
                 tx.send((
@@ -104,9 +104,9 @@ impl Art {
                 // Cache short loops, but keep large animations streaming.
                 let mut cache = Vec::new();
                 let mut budget = if rect.is_some() {
-                    12 * 1024 * 1024
+                    4 * 1024 * 1024
                 } else {
-                    48 * 1024 * 1024
+                    16 * 1024 * 1024
                 };
                 loop {
                     let Ok(file) = fs::File::open(&path) else {
@@ -582,6 +582,27 @@ impl Theme {
                         .unwrap()
                         .insert(0, "user".into());
                 }
+            }
+        }
+        #[cfg(windows)]
+        if !fonts.font_data.contains_key("user") {
+            let face = match self.name.as_str() {
+                "Frutiger Aero" => "trebuc.ttf",
+                "White" => "segoeui.ttf",
+                "Mirage" => "georgia.ttf",
+                "Fjord" => "calibri.ttf",
+                "Orbit" => "bahnschrift.ttf",
+                "Carbon" => "arialbd.ttf",
+                "Merlot" => "pala.ttf",
+                "Blueprint" => "consola.ttf",
+                "Matcha" => "candara.ttf",
+                "DefaultTheme" | "Obsidan" => "seguisb.ttf",
+                _ => "",
+            };
+            let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(||r"C:\Windows".into())).join("Fonts");
+            if let Ok(bytes) = fs::read(dir.join(face)) {
+                fonts.font_data.insert("preset".into(),FontData::from_owned(bytes));
+                fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0,"preset".into());
             }
         }
         desktop::font_fallbacks(&mut fonts);
