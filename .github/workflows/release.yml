@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check release version and install test dependencies
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must match v$version" }
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          ffmpeg -version
+
+      - name: Run tests
+        run: cargo test --locked --features distribution -- --test-threads=1
+
+      - name: Build release
+        run: cargo build --locked --release --features distribution
+
+      - name: Package portable release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item target/release/888Player.exe dist/888Player.exe
+          Copy-Item LICENSE dist/
+          Copy-Item docs/INSTALL.md dist/README.md
+          Compress-Archive -Path dist/* -DestinationPath "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$env:GITHUB_REF_NAME" --verify-tag
+          "dist/888Player.exe"
+          "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
+          --title "888Player $env:GITHUB_REF_NAME"
+          --generate-notes

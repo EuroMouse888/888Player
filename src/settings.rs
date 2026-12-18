@@ -1,0 +1,294 @@
+use super::*;
+use serde_json::json;
+use std::{fs, io::Write, path::Path};
+#[cfg(target_os="linux")]
+pub fn location(file: &str) -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p|p.is_absolute())
+        .unwrap_or_else(||PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share"))
+        .join("888Player").join(file)
+}
+#[cfg(windows)]
+pub fn location(file: &str) -> PathBuf {
+    PathBuf::from(
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .expect("Windows app data directory"),
+    )
+    .join("888Player")
+    .join(file)
+}
+pub fn read(path: &Path) -> Result<Value, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let clear = google::protect(&bytes, false)?;
+    serde_json::from_slice(&clear).map_err(|_| "Invalid saved settings".into())
+}
+pub fn write(path: &Path, value: &Value) -> Result<(), String> {
+    let data = google::protect(&serde_json::to_vec(value).map_err(|e| e.to_string())?, true)?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut out = fs::File::create(&tmp)?;
+        out.write_all(&data)?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result.map_err(|e| e.to_string())
+}
+#[derive(Default)]
+pub struct Settings {
+    pub data: Value,
+    pub size: [f32; 2],
+    file: Option<PathBuf>,
+    last: Value,
+    pub(super) changed: Option<Instant>,
+    pub error: String,
+}
+impl Settings {
+    pub fn load(file: PathBuf) -> Self {
+        let mut result = Self::default();
+        if file.exists() {
+            match read(&file) {
+                Ok(v) if v.is_object() => result.data = v,
+                _ => {
+                    result.error =
+                        "Cannot read local settings. Saving disabled to protect the original file."
+                            .into();
+                    return result;
+                }
+            }
+        }
+        result.file = Some(file);
+        result
+    }
+    pub fn theme(&self) -> theme::Theme {
+        if let Some(name) = self.data["theme"].as_str() {
+            if theme_picker::default_alias(name) {return theme::Theme::load("DefaultTheme");}
+            if !name.contains(['/', '\\', ':'])
+                && name != ".."
+                && theme::root()
+                    .join("themes")
+                    .join(name)
+                    .join("theme.json")
+                    .is_file()
+            {
+                return theme::Theme::load(name);
+            }
+        }
+        theme::Theme::active()
+    }
+    pub fn dimensions(&self, t: &theme::Theme) -> [f32; 2] {
+        let win = &t.data["ventana"];
+        let dim = |i: usize, k: &str, fallback: f64| {
+            self.data["size"][i]
+                .as_f64()
+                .or(win[k].as_f64())
+                .unwrap_or(fallback) as f32
+        };
+        [
+            dim(0, "ancho", 1000.).clamp(480., 10000.),
+            dim(1, "alto", 650.).clamp(320., 10000.),
+        ]
+    }
+}
+impl Player {
+    pub fn restore_preferences(&mut self) {
+        if !self.settings.data["shared_video_layout"].is_object() {
+            let aero=theme::read_data("Frutiger Aero");
+            self.settings.data["shared_video_layout"]=aero_layout(&self.settings.data,&aero);
+            self.settings.changed=Some(Instant::now());
+        }
+        if self.settings.data["motion_defaults_v2"] != true {
+            if let Some(themes) = self.settings.data["custom"].as_object_mut() {
+                for (name, custom) in themes {
+                    if !presets::animated(name) && custom["fondo"]["animated_controls"] == true {
+                        custom["fondo"]["animated_controls"] = false.into();
+                    }
+                }
+            }
+            self.settings.data["motion_defaults_v2"] = true.into();
+            self.settings.changed = Some(Instant::now());
+        }
+        if self.settings.data["grid_default_v1"] != true {
+            if let Some(themes)=self.settings.data["custom"].as_object_mut() {
+                for (name,custom) in themes {
+                    if custom["lista"].is_object() {
+                        custom["lista"]["vista_playlists"]="grid".into();
+                    }
+                    if name=="Frutiger Aero" && custom["fondo"]["modo"]=="degradado" && custom["fondo"]["color"]=="#a8e8ff" {
+                        custom["fondo"]["modo"]="imagen".into();
+                        custom["fondo"]["imagen_path"]="loop.gif".into();
+                    }
+                }
+            }
+            self.settings.data["grid_default_v1"]=true.into();
+            self.settings.changed=Some(Instant::now());
+        }
+        let v = &self.settings.data;
+        self.volume = v["volume"]
+            .as_f64()
+            .unwrap_or(self.volume as f64)
+            .clamp(0., 100.) as f32;
+        self.repeat = v["repeat"].as_u64().unwrap_or(self.repeat as u64).min(2) as usize;
+        self.shuffle = v["shuffle"].as_bool().unwrap_or(self.shuffle);
+        self.radio_unheard = v["radio_unheard"].as_bool().unwrap_or(self.radio_unheard);
+        self.account.restore_preferences(&v["account"]);
+        if !self.settings.data["quality"].is_object(){
+            let v=&self.settings.data["custom"][&self.theme.name]["video_panel"];
+            self.settings.data["quality"]=json!({"fps":60,"res_h":v["res_h"].as_u64().unwrap_or(360),"res_w":v["res_w"].as_u64().unwrap_or(640)});
+            self.settings.changed=Some(Instant::now());
+        }
+        self.apply_customization();
+    }
+    pub fn apply_customization(&mut self) {
+        let v = &self.settings.data["themes"][&self.theme.name];
+        if let Some(config) = self.settings.data["custom"][&self.theme.name].as_object() {
+            let mut t = self.theme.data.clone();
+            for (k, val) in config {
+                t[k] = val.clone()
+            }
+            self.theme = theme::Theme::from_data(&self.theme.name, t)
+        }
+        apply_quality(&mut self.theme.data,&self.settings.data);
+        apply_layout(&mut self.theme.data,&self.settings.data["shared_video_layout"]);
+        self.theme.opacity = v["opacity"]
+            .as_u64()
+            .unwrap_or(self.theme.opacity as u64)
+            .min(255) as u8;
+        self.theme.stickers = v["stickers"].as_bool().unwrap_or(self.theme.stickers);
+        self.theme.row = v["row"]
+            .as_f64()
+            .unwrap_or(self.theme.row as f64)
+            .clamp(40., 1100.) as f32;
+    }
+    pub fn persist(&mut self, force: bool) {
+        if self.settings.file.is_none() {
+            return;
+        }
+        let prefs = json!({"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"radio_unheard":self.radio_unheard,"size":self.settings.size,"theme":self.theme.name,"account":self.account.preferences()});
+        let visual = json!({"opacity":self.theme.opacity,"row":self.theme.row,"stickers":self.theme.stickers});
+        let s = &mut self.settings;
+        if s.last != prefs || s.data["themes"][&self.theme.name] != visual {
+            s.last = prefs;
+            for (k, v) in s.last.as_object().unwrap() {
+                s.data[k] = v.clone()
+            }
+            s.data["themes"][&self.theme.name] = visual;
+            s.changed = Some(Instant::now())
+        }
+        if s.changed
+            .is_some_and(|t| force || t.elapsed() >= Duration::from_millis(400))
+        {
+            match write(s.file.as_ref().unwrap(), &s.data) {
+                Ok(()) => {
+                    s.changed = None;
+                    s.error.clear()
+                }
+                Err(e) => {
+                    s.changed = None;
+                    s.error = format!("Could not save settings: {e}")
+                }
+            }
+        }
+    }
+}
+#[test]
+fn encrypted_restart() {
+    let path = std::env::temp_dir().join(format!("oyt-{}-settings.dat", std::process::id()));
+    let mut p = Player::default();
+    p.settings = Settings::load(path.clone());
+    p.settings.size = [1111., 622.];
+    p.theme.name = "test".into();
+    p.theme.row = 71.;
+    p.theme.opacity = 89;
+    p.volume = 42.;
+    p.repeat = 2;
+    p.shuffle = true;
+    p.account.cookies = "test-session.json".into();
+    p.account.json = true;
+    p.persist(true);
+    p.settings.data["settings_font_size"] = json!(22);
+    p.settings.data["art_background"] = json!(true);
+    p.settings.data["artwork_by_theme"]["test"]["art_color"] = json!("#785240");
+    p.settings.data["artwork_by_theme"]["test"]["art_opacity"] = json!(0.39);
+    p.theme.name = "another".into();
+    p.settings.data["artwork_by_theme"]["another"] = json!({"art_color":"#abcdef","art_opacity":0.07});
+    p.persist(true);
+    p.theme.name = "test".into();
+    p.volume = 43.1;
+    p.persist(true);
+    drop(p);
+    let mut restored = Player::default();
+    restored.theme.name = "test".into();
+    restored.settings = Settings::load(path.clone());
+    restored.restore_preferences();
+    assert_eq!(restored.settings.data["settings_font_size"], 22);
+    assert_eq!(restored.settings.data["art_background"], true);
+    assert_eq!(restored.settings.data["artwork_by_theme"]["test"]["art_color"], "#785240");
+    assert_eq!(restored.settings.data["artwork_by_theme"]["test"]["art_opacity"], 0.39);
+    assert_eq!(restored.settings.data["artwork_by_theme"]["another"]["art_opacity"], 0.07);
+    assert_eq!(restored.volume, 43.1);
+    assert_eq!(restored.repeat, 2);
+    assert!(restored.shuffle);
+    assert_eq!(restored.theme.row, 71.);
+    assert_eq!(restored.theme.opacity, 89);
+    assert_eq!(restored.account.cookies, "test-session.json");
+    assert!(restored.account.json);
+    assert!(!String::from_utf8_lossy(&fs::read(&path).unwrap()).contains("test-session"));
+    restored.settings.file = None;
+    fs::remove_file(path).unwrap();
+}
+
+pub const GEOMETRY: [&str;4]=["dx","dy","w","h"];
+
+fn aero_layout(settings:&Value,aero:&Value)->Value {
+    let custom=&settings["custom"]["Frutiger Aero"];
+    let saved=&settings["video_reference"]["Frutiger Aero"];
+    let defaults:Value=serde_json::from_str(include_str!("default-theme.json")).unwrap();
+    let mut layout=json!({});
+    for (field,key) in [("dx","dx"),("dy","dy"),("w","w"),("h","h"),("width","ancho"),("height","alto")] {
+        let group=if field==key {"video_panel"} else {"ventana"};
+        layout[field]=[custom,aero,&defaults].iter().map(|d|&d[group][key]).find(|v|v.is_number()).unwrap().clone();
+    }
+    if GEOMETRY.iter().all(|k|saved[*k]==layout[*k]) {
+        for k in ["width","height"] {
+            if saved[k].as_f64().unwrap_or_default()>0. {layout[k]=saved[k].clone();}
+        }
+    }
+    layout
+}
+
+pub fn apply_layout(data:&mut Value,layout:&Value) {
+    for k in GEOMETRY {
+        if layout[k].is_number() {data["video_panel"][k]=layout[k].clone();}
+    }
+}
+
+#[test]
+fn shared_video_uses_aero_placement() {
+    let prefs=json!({"custom":{"Frutiger Aero":{"video_panel":{"dx":57,"dy":123,"w":500,"h":400}}},"video_reference":{"Frutiger Aero":{"dx":57,"dy":123,"w":500,"h":400,"width":1500,"height":920}}});
+    let layout=aero_layout(&prefs,&Value::Null);
+    assert_eq!(layout["width"],1500);
+    let mut other=json!({"video_panel":{"w":100,"visible":false,"fps":30}});
+    apply_layout(&mut other,&layout);
+    assert_eq!(other["video_panel"],json!({"dx":57,"dy":123,"w":500,"h":400,"visible":false,"fps":30}));
+}
+
+pub fn apply_quality(theme:&mut Value,prefs:&Value){
+    for k in ["fps","res_w","res_h"] {
+        if prefs["quality"][k].is_number(){theme["video_panel"][k]=prefs["quality"][k].clone();}
+    }
+}
+
+#[test]
+fn quality_is_independent_of_theme(){
+    let prefs=serde_json::json!({"quality":{"fps":60,"res_w":1280,"res_h":720}});
+    let mut data=serde_json::json!({"video_panel":{"fps":15,"res_w":640,"res_h":360,"visible":false}});
+    apply_quality(&mut data,&prefs);
+    assert_eq!(data["video_panel"]["fps"],60);
+    assert_eq!(data["video_panel"]["res_h"],720);
+    assert_eq!(data["video_panel"]["visible"],false);
+}

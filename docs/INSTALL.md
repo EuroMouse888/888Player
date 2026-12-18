@@ -1,0 +1,25 @@
+# 888Player for Windows x64
+
+## First launch
+
+Download **888Player.exe** or extract the Windows x64 ZIP to a writable folder and run the executable. Both downloads contain the same player. Rust is only needed to build from source.
+
+When **Playback tools** appears, review the missing components and choose **Install missing tools**. Setup needs internet access and uses WinGet and pip. Windows may ask for permission. Reopen this check under **Customize → General → Playback tools**.
+
+<details>
+<summary>Runtime dependencies and troubleshooting</summary>
+
+- FFmpeg and ffprobe handle audio, video, downloads and media inspection.
+- yt-dlp and Deno resolve YouTube streams. Python 3.11+ with the yt-dlp module supports streams requiring authentication.
+- WebView2 handles integrated sign-in. Windows supplies curl.exe.
+- If WinGet is missing, install [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1). Restart 888Player and select **Check again** after a manual install.
+
+</details>
+
+## Updates and local data
+
+Go to **Customize → Updates** to check manually or turn automatic installation off. New installations check shortly after launch and every six hours. Leave the repository set to `EuroMouse888/888Player`.
+
+Settings, account data and caches live under `%LOCALAPPDATA%\888Player`. Keep that folder private. Downloads go to the location selected in **Customize → General**.
+
+[Documentation and releases](https://github.com/EuroMouse888/888Player) · [MIT License](LICENSE)
