@@ -10,9 +10,9 @@
   · <a href="#first-launch">Setup</a>
 </p>
 
-![Frutiger Aero playing touhou maiden from Touhou Eurobeat](docs/aero.gif)
-
-<p align="center"><em>Frutiger Aero · <a href="https://youtu.be/TdZWlUiAwNU?list=RDTdZWlUiAwNU">Touhou Eurobeat — touhou maiden</a> · Simulated playback with sample artwork</em></p>
+<p align="center">
+  <img src="assets/1.gif" width="800" alt="888Player playing a music video with the Frutiger Aero theme">
+</p>
 
 ## Playlists and account privacy
 
@@ -25,6 +25,12 @@ Google sign-in opens a private window. **Remember new sign-ins on this PC** is o
 1. **Find a track.** Search by title, paste a YouTube URL or open a playlist. Right-click a song and choose **Start radio** to build a mix around it.
 2. **Shape the sound.** Open **EQ** for the five-band equalizer. In **Customize → General**, turn on preloading and set how long songs overlap during a crossfade.
 3. **Make it yours.** Pick a theme under **Customize → Themes**. Try the current cover as a background and adjust the tint and opacity independently for each theme.
+
+## Customize every detail
+
+Want to turn the blue skies above into a neon pink Touhou player? Start with your own background, change the fonts and button artwork, adjust each panel’s opacity, then add stickers and position the video window wherever you like.
+
+![Custom Touhou theme with neon pink panels, illustrated buttons, a floating video window and a character sticker](assets/2.jpg)
 
 ## Features
 
