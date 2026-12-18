@@ -72,7 +72,7 @@ impl Covers {
 }
 
 impl Covers {
-    pub fn tile(&mut self, ui: &mut Ui, name: &str, id: &str) -> bool {
+    pub fn tile(&mut self, ui: &mut Ui, name: &str, id: &str) -> Response {
         let width = ui.max_rect().width();
         let w = ((width + ui.spacing().item_spacing.x)
             / ((width + ui.spacing().item_spacing.x) / 156.)
@@ -110,6 +110,6 @@ impl Covers {
                 ui.visuals().text_color(),
             );
         }
-        response.on_hover_text(name).clicked()
+        response.on_hover_text(name)
     }
 }

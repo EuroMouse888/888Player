@@ -38,6 +38,7 @@ impl Player {
         let Some(mut edit) = self.playlist_edit.take() else { return };
         let mut open = true;
         let mut save = false;
+        let mut cover_window = false;
         desktop::dialog(ctx, "Edit YouTube playlist", &mut open, [460., 410.], |ui| {
             ui.label("Name");
             ui.text_edit_singleline(&mut edit.title);
@@ -57,7 +58,11 @@ impl Player {
                 });
                 ui.label(&edit.cover);
             } else {
-                ui.label("For cover uploads, connect with Google OAuth or edit on YouTube.");
+                #[cfg(all(windows,feature="distribution"))]
+                {
+                    cover_window = ui.add_enabled(self.pending_change.is_none() && self.account.task.is_none(), Button::new("Change cover in 888Player")).clicked();
+                    ui.label("Use the pencil on the cover in the private YouTube window, then close it to refresh.");
+                }
             }
             ui.hyperlink_to("Open playlist on YouTube", format!("https://www.youtube.com/playlist?list={}",edit.id));
             ui.label("Changes are saved directly to YouTube.");
@@ -65,6 +70,17 @@ impl Player {
                 && !edit.title.trim().is_empty() && (edit.changes()!=json!({}) || !edit.cover.is_empty());
             save = ui.add_enabled(enabled, Button::new("Save to YouTube")).clicked();
         });
+        #[cfg(all(windows,feature="distribution"))]
+        if cover_window && self.pending_change.is_none() {
+            if let Some(cookie) = music::playback_cookie() {
+                let (tx,rx) = channel();
+                self.pending_change = Some(rx);
+                let id = edit.id.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(open_cover(&id, &cookie));
+                });
+            } else { self.status = "Sign in to YouTube Music first".into(); }
+        }
         if save {
             let session = self.account.google.clone();
             let (tx,rx) = channel();
@@ -87,4 +103,27 @@ fn edit_keeps_unspecified_fields() {
     e.replace_description = true;
     e.privacy = "unlisted";
     assert_eq!(e.changes(), json!({"description":"","privacyStatus":"unlisted"}));
+}
+
+pub fn menu(row: &Response, name: &str, id: &str, draft: &mut Option<Editor>) {
+    if !id.starts_with("VLPL") { return; }
+    row.context_menu(|ui| {
+        if ui.button("Edit YouTube playlist").clicked() {
+            *draft = Some(Editor::new(name, id));
+            ui.close_menu();
+        }
+    });
+}
+
+#[cfg(all(windows,feature="distribution"))]
+fn open_cover(id: &str, cookie: &str) -> Result<String,String> {
+    use std::{io::Write,process::Stdio};
+    let exe = std::env::current_exe().map_err(|e|e.to_string())?;
+    let mut child = cmd(&exe.to_string_lossy()).args(["--playlist-cover",id])
+        .stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    child.stdin.take().unwrap().write_all(cookie.as_bytes()).map_err(|e| e.to_string())?;
+    if !child.wait().map_err(|e|e.to_string())?.success() {
+        return Err("Cannot open the private YouTube editor. Try signing in again.".into());
+    }
+    Ok("Cover window closed".into())
 }

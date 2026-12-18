@@ -16,7 +16,7 @@
 
 ## Playlists and account privacy
 
-Right-click a playlist in the sidebar and choose **Edit YouTube playlist** to change its name, description or privacy on YouTube. For a square JPEG or PNG cover, use Google OAuth with a channel eligible for custom thumbnails.
+Right-click a playlist card or its sidebar entry and choose **Edit YouTube playlist** to change its name, description or privacy on YouTube. On Windows, choose **Change cover in 888Player** to use YouTube’s own cover editor in a private window with your current YouTube Music session. Close that window to refresh the library. OAuth accounts can also upload a square JPEG or PNG directly. Custom covers require an eligible channel.
 
 Google sign-in opens a private window. **Remember new sign-ins on this PC** is off by default. Windows saves opted-in accounts in an encrypted profile specific to the executable path. This build ignores earlier account files and preferences.
 

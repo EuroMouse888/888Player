@@ -492,7 +492,9 @@ impl Player {
             if result.is_ok() {
                 self.library.cache.clear()
             }
-            if result.as_deref() == Ok("YouTube playlist updated") || result.is_ok() && self.section == "FEmusic_liked_playlists" {
+            let edited = matches!(result.as_deref(), Ok("YouTube playlist updated" | "Cover window closed"));
+            if edited { self.covers = Default::default(); }
+            if edited || result.is_ok() && self.section == "FEmusic_liked_playlists" {
                 self.browse("Playlists".into(), "FEmusic_liked_playlists".into())
             }
             if result.is_ok() && self.section.starts_with("VL") {
@@ -1148,14 +1150,7 @@ self.downloader.poll();
                         self.theme.fonts(ui, "font_library");
                         for (name, id) in &self.playlists {
                             let row = self.theme.playlist_button(ui, name, ui.available_width());
-                            if id.starts_with("VLPL") {
-                                row.context_menu(|ui| {
-                                    if ui.button("Edit YouTube playlist").clicked() {
-                                        self.playlist_edit = Some(editor::Editor::new(name, id));
-                                        ui.close_menu();
-                                    }
-                                });
-                            }
+                            editor::menu(&row, name, id, &mut self.playlist_edit);
                             if row.clicked()
                             {
                                 selected = Some((name.clone(), id.clone()))
@@ -1357,7 +1352,9 @@ self.downloader.poll();
                         ScrollArea::vertical().id_salt("collections").auto_shrink([false,false]).max_height(height).show(ui,|ui|{
                             ui.horizontal_wrapped(|ui|{
                                 for (name,id) in &self.links {
-                                    if self.covers.tile(ui,name,id) {selected=Some((name.clone(),id.clone()));}
+                                    let row = self.covers.tile(ui,name,id);
+                                    editor::menu(&row, name, id, &mut self.playlist_edit);
+                                    if row.clicked() {selected=Some((name.clone(),id.clone()));}
                                 }
                             });
                         });
@@ -1695,6 +1692,10 @@ fn main() -> eframe::Result {
             if weblogin::lastfm_window().is_err(){let _=cmd("explorer.exe").arg("https://www.last.fm/login").spawn();}
             return Ok(());
         }
+        if args.len() == 3 && args[1] == "--playlist-cover" {
+            if weblogin::playlist_cover(&args[2]).is_err() { std::process::exit(1); }
+            return Ok(());
+        }
         if args.len() >= 3 && args[1] == "--login-helper" {
             if let Ok(v) = weblogin::login_window() {
                 if let Ok(data) = google::protect(&v.to_string().into_bytes(), true) {
@@ -1713,12 +1714,14 @@ let _=std::fs::create_dir_all(theme::root().join("config"));
         eprintln!("Cannot install themes: {e}");
     }
     let mut settings = settings::Settings::load(settings::location("preferences.dat"));
+    settings.install_layout();
     let theme = settings.theme();
     let size = settings.dimensions(&theme);
     settings.size = size;
     eframe::run_native(
         APP_NAME,
         eframe::NativeOptions {
+            centered: true,
             renderer: eframe::Renderer::Glow,
             viewport: {
                 let mut b = ViewportBuilder::default()
@@ -1950,7 +1953,9 @@ impl Player {
                     ui.add_space(2.);
                     ui.horizontal(|ui| {
                         for (name, id) in &shelf.links {
-                            if self.covers.tile(ui, name, id) {
+                            let row = self.covers.tile(ui, name, id);
+                            editor::menu(&row, name, id, &mut self.playlist_edit);
+                            if row.clicked() {
                                 selected = Some((name.clone(),id.clone()));
                             }
                         }

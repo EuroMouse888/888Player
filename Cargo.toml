@@ -1,6 +1,6 @@
 [package]
 name="player888"
-version="1.0.0"
+version="1.0.1"
 edition="2021"
 description="888Player - a YouTube Music desktop player for Windows"
 license="MIT"
@@ -64,3 +64,7 @@ features=["Media","Foundation","Win32_System_WinRT","Win32_Foundation"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe={version="=0.29.1",default-features=false,features=["glow","default_fonts","x11","wayland"]}
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.33.0"
+windows58 = { package = "windows", version = "=0.58.0" }

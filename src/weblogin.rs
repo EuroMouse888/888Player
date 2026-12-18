@@ -136,3 +136,50 @@ pub fn lastfm_window() -> Result<(), String> {
     });
     Ok(())
 }
+
+pub fn playlist_cover(id: &str) -> Result<(), String> {
+    use std::io::Read;
+    use windows58::core::{Interface,HSTRING};
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use wry::WebViewExtWindows;
+    if !id.starts_with("PL") || !id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')) {
+        return Err("Invalid playlist".into());
+    }
+    let mut session = String::new();
+    std::io::stdin().take(65536).read_to_string(&mut session).map_err(|e|e.to_string())?;
+    if session.is_empty() || session.contains(['\n','\r','\0']) {return Err("Invalid session".into());}
+    let mut events = EventLoop::new();
+    let window = WindowBuilder::new().with_title("888Player · Edit playlist cover on YouTube")
+        .with_inner_size(tao::dpi::LogicalSize::new(1150.,800.))
+        .build(&events).map_err(|e|e.to_string())?;
+    let view = WebViewBuilder::new().with_incognito(true)
+        .with_navigation_handler(|s| s=="about:blank" || url::Url::parse(&s).is_ok_and(|u|
+            u.scheme()=="https" && matches!(u.host_str(),Some("www.youtube.com"|"youtube.com"|"music.youtube.com"))))
+        .with_new_window_req_handler(|_| false)
+        .build(&window).map_err(|e|e.to_string())?;
+    // Only the private WebView's YouTube cookie jar receives the active session.
+    // The helper receives it over stdin, never through an argument or file.
+    let load = || -> windows58::core::Result<()> {
+        unsafe {
+            let core: ICoreWebView2_2 = view.controller().CoreWebView2()?.cast()?;
+            let manager = core.CookieManager()?;
+            for entry in session.split(';') {
+                let Some((name,value)) = entry.trim().split_once('=') else {continue};
+                if name.is_empty() || name.starts_with("__Host-") {continue;}
+                let c = manager.CreateCookie(&HSTRING::from(name),&HSTRING::from(value),
+                    &HSTRING::from(".youtube.com"),&HSTRING::from("/"))?;
+                c.SetIsSecure(true)?;
+                c.SetIsHttpOnly(!matches!(name,"SAPISID"|"APISID"|"__Secure-3PAPISID"|"__Secure-1PAPISID"|"PREF"|"VISITOR_INFO1_LIVE"|"YSC"))?;
+                manager.AddOrUpdateCookie(&c)?;
+            }
+        }
+        Ok(())
+    };
+    load().map_err(|e|e.to_string())?;
+    view.load_url(&format!("https://www.youtube.com/playlist?list={id}")).map_err(|e|e.to_string())?;
+    events.run_return(|event,_,control| {
+        *control=ControlFlow::Wait;
+        if matches!(event,Event::WindowEvent{event:WindowEvent::CloseRequested,..}){*control=ControlFlow::Exit;}
+    });
+    Ok(())
+}

@@ -1,6 +1,7 @@
 name: Release
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -46,8 +47,9 @@ jobs:
               } finally { $stream.Dispose() }
             }
           } finally { $archive.Dispose() }
-          gh release view $tag
-          if ($LASTEXITCODE -eq 0) {
+          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw "Cannot list releases" }
+          if ($tags -contains $tag) {
             gh release upload $tag dist/888Player.exe $zip --clobber
           } else {
             gh release create $tag dist/888Player.exe $zip --target "$env:GITHUB_SHA" --title "888Player $tag" --generate-notes

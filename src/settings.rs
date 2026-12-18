@@ -87,6 +87,15 @@ impl Settings {
         }
         theme::Theme::active()
     }
+    pub fn install_layout(&mut self) {
+        if self.data["layout_101"] == true { return; }
+        self.data["layout_101"] = true.into();
+        self.data["size"] = json!([1364,838]);
+        self.data["shared_video_layout"] = json!({
+            "width":1364,"height":838,"dx":980,"dy":414,"w":384,"h":288
+        });
+        self.changed = Some(Instant::now());
+    }
     pub fn dimensions(&self, t: &theme::Theme) -> [f32; 2] {
         let win = &t.data["ventana"];
         let dim = |i: usize, k: &str, fallback: f64| {
@@ -298,4 +307,16 @@ fn quality_is_independent_of_theme(){
     assert_eq!(data["video_panel"]["fps"],60);
     assert_eq!(data["video_panel"]["res_h"],720);
     assert_eq!(data["video_panel"]["visible"],false);
+}
+
+#[test]
+fn layout_101_applies_once() {
+    let mut s=Settings::default();
+    s.install_layout();
+    assert_eq!(s.data["size"],json!([1364,838]));
+    let v=&s.data["shared_video_layout"];
+    assert_eq!(v["dx"].as_i64().unwrap()+v["w"].as_i64().unwrap(),1364);
+    s.data["size"]=json!([900,600]);
+    s.install_layout();
+    assert_eq!(s.data["size"],json!([900,600]));
 }

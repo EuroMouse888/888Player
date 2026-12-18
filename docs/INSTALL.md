@@ -23,3 +23,7 @@ Go to **Customize → Updates** to check manually or turn automatic installation
 Settings, account data and caches live under `%LOCALAPPDATA%\888Player`. Keep that folder private. Downloads go to the location selected in **Customize → General**.
 
 [Documentation and releases](https://github.com/EuroMouse888/888Player) · [MIT License](LICENSE)
+
+## Playlist covers
+
+Right-click a playlist card or its sidebar entry and choose **Edit YouTube playlist**. With a YouTube Music session, choose **Change cover in 888Player**. Edit the image on YouTube in the private window, save there and close the window to refresh. YouTube controls whether a playlist can have a custom cover. With OAuth, select a square JPEG or PNG directly.

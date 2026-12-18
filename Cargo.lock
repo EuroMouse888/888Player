@@ -2945,7 +2945,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "player888"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "cpal",
@@ -2958,6 +2958,8 @@ dependencies = [
  "serde_json",
  "tao",
  "url",
+ "webview2-com",
+ "windows 0.58.0",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "winit",
