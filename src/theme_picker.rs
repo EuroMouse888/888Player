@@ -52,7 +52,7 @@ fn preview(name: String, data: &Value, custom: &Value) -> Row {
 }
 
 pub fn hidden(name: &str) -> bool {
-    ["888","euromouse888","prueba","prueba1"].iter().any(|n|name.eq_ignore_ascii_case(n))
+    ["yt","888","euromouse888","prueba","prueba1"].iter().any(|n|name.eq_ignore_ascii_case(n))
 }
 
 pub fn rows(settings: &Value) -> Vec<Row> {
@@ -147,6 +147,7 @@ pub fn selector(
 
 #[test]
 fn palette_and_aliases() {
+    assert!(hidden("yt") && hidden("YT"));
     let rows = rows(&Value::Null);
     assert_eq!(
         rows.iter()
