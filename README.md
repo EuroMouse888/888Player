@@ -22,6 +22,10 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.0.4
+
+Remembered accounts now reopen from the encrypted Windows profile after restarts and updates, even when YouTube Music is temporarily unreachable. Expired or revoked credentials still require a new sign-in.
+
 ## New in 1.0.3
 
 - **Artist channels** — Click an artist card to open their channel. Use **Search this channel** to filter songs and videos as they load. Drag the divider between collections and tracks to resize both sections. The player remembers the split.

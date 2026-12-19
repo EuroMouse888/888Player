@@ -54,7 +54,8 @@ pub fn login_window() -> Result<Value, String> {
         .with_inner_size(tao::dpi::LogicalSize::new(1000.0, 800.0))
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
-    let webview = WebViewBuilder::new()
+    let mut profile = wry::WebContext::new(Some(settings::location("SignInWeb")));
+    let webview = WebViewBuilder::with_web_context(&mut profile)
         .with_incognito(true)
         .with_url("https://music.youtube.com/")
         .build(&window)

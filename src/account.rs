@@ -69,6 +69,21 @@ impl Account {
             self.saved.len() - 1
         });
     }
+    // A temporary network failure at startup must not drop a remembered account.
+    // The first library request checks the credentials with the service.
+    fn startup_session(&self) -> Option<Connected> {
+        if !self.auto {
+            return None;
+        }
+        let entry = self.saved.get(self.active?)?;
+        let name = entry["name"].as_str().filter(|s| !s.is_empty())?.to_owned();
+        if entry["oauth"].is_object() {
+            return Some((name, Some(Session::new(entry["oauth"].clone())), None));
+        }
+        let source = &entry["music"];
+        source["cookie"].as_str().filter(|s| !s.is_empty())?;
+        Some((name, None, Some(source.clone())))
+    }
     fn connect(&mut self, mode: &str, ctx: &Context) {
         let (tx, rx) = channel();
         let (stop, cancel) = channel();
@@ -204,13 +219,16 @@ impl Player {
             if a.cookies.is_empty() {
                 a.cookies = theme::root().join("cookiesYT.json").display().to_string()
             }
-            if a.auto {
-                if a.active.is_some() {
-                    a.selected = a.active;
-                    a.connect("saved", ctx)
-                } else if a.saved.is_empty() && Session::exists() {
-                    a.connect("restore", ctx)
-                }
+            if let Some((name, session, source)) = a.startup_session() {
+                music::use_session(source);
+                a.google = session;
+                a.name = name;
+                self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
+            } else if a.auto && a.active.is_some() {
+                a.selected = a.active;
+                a.connect("saved", ctx)
+            } else if a.auto && a.saved.is_empty() && Session::exists() {
+                a.connect("restore", ctx)
             }
         }
         if let Some(code) = self.account.device.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -480,4 +498,46 @@ fn saved_accounts_roundtrip() {
     b.remember("Renamed", Some(&session), None);
     assert_eq!(b.saved.len(), 2);
     assert_eq!(b.active, Some(0));
+}
+
+#[cfg(windows)]
+#[test]
+fn encrypted_account_survives_restart_and_upgrade() {
+    let path = std::env::temp_dir().join(format!("888-account-{}.dat", std::process::id()));
+    let mut p = Player::default();
+    p.settings = settings::Settings::load(path.clone());
+    p.restore_preferences();
+    assert!(p.account.save_login && p.account.auto);
+    let source = json!({"cookie":"synthetic-restart-cookie"});
+    p.account.remember("Test", None, Some(&source));
+    p.persist(true);
+    drop(p);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-restart-cookie"));
+
+    for _ in 0..2 {
+        let mut next = Player::default();
+        next.settings = settings::Settings::load(path.clone());
+        next.restore_preferences();
+        let (name, oauth, music) = next.account.startup_session().unwrap();
+        assert_eq!(name, "Test");
+        assert!(oauth.is_none());
+        assert_eq!(music.as_ref(), Some(&source));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn startup_respects_signout_and_reconnect_choice() {
+    let mut a = Account::default();
+    a.restore_preferences(&Value::Null);
+    a.remember("Test", Some(&Session::new(json!({"refresh_token":"synthetic"}))), None);
+    assert!(a.startup_session().unwrap().1.is_some());
+    a.auto = false;
+    assert!(a.startup_session().is_none());
+    a.auto = true;
+    a.active = None;
+    let mut next = Account::default();
+    next.restore_preferences(&a.preferences());
+    assert!(next.startup_session().is_none());
 }

@@ -52,7 +52,7 @@ fn preview(name: String, data: &Value, custom: &Value) -> Row {
 }
 
 pub fn hidden(name: &str) -> bool {
-    ["euromouse888","prueba","prueba1"].iter().any(|n|name.eq_ignore_ascii_case(n))
+    ["888","euromouse888","prueba","prueba1"].iter().any(|n|name.eq_ignore_ascii_case(n))
 }
 
 pub fn rows(settings: &Value) -> Vec<Row> {

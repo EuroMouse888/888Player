@@ -229,7 +229,8 @@ impl Player {
                     s.error.clear()
                 }
                 Err(e) => {
-                    s.changed = None;
+                    // Retry transient write failures, including on exit.
+                    s.changed = Some(Instant::now());
                     s.error = format!("Could not save settings: {e}")
                 }
             }
