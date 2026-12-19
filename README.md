@@ -180,7 +180,7 @@ Each checkbox is independent. Turning one off keeps existing files. Choose a fol
 
 Open **Google account** to sign in through the private YouTube Music window. Other options include a session JSON file, pasted session data and Google OAuth. Treat session exports like passwords.
 
-1. **Remember new sign-ins on this PC** defaults to on for new profiles. Existing choices are preserved. Enable it before signing in to keep the account.
+1. **Remember new sign-ins on this PC** defaults to on for new profiles. Older profiles with no saved accounts and both options off get both defaults once. You can turn them off again. Enable it before signing in to keep the account.
 2. Leave **Reconnect last account on startup** enabled to resume automatically after updates. A revoked or expired session may require a new sign-in.
 3. Switch between saved accounts, refresh playlists, open liked videos, sign out or use **Forget** to remove a saved entry. Use **Hide account name on main screen** before recording a showcase.
 

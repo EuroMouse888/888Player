@@ -30,7 +30,7 @@ pub struct Account {
 impl Account {
     pub fn preferences(&self) -> Value {
         json!({"cookies":self.cookies,"file":self.file,"json":self.json,"browser":self.browser,
-"client":self.client,"secret":self.secret,"saved":self.saved,"active":self.active,"auto":self.auto,"save_login":self.save_login})
+"client":self.client,"secret":self.secret,"saved":self.saved,"active":self.active,"auto":self.auto,"save_login":self.save_login,"login_defaults_v1":true})
     }
     pub fn restore_preferences(&mut self, v: &Value) {
         let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
@@ -44,6 +44,14 @@ impl Account {
         self.save_login = v["save_login"].as_bool().unwrap_or(true);
         self.auto = v["auto"].as_bool().unwrap_or(true);
         self.saved = v["saved"].as_array().cloned().unwrap_or_default();
+        // Older empty profiles could persist both derived false defaults.
+        // Apply the new defaults once, then honor any later opt-out.
+        if v["login_defaults_v1"] != true && self.saved.is_empty()
+            && !self.save_login && !self.auto
+        {
+            self.save_login = true;
+            self.auto = true;
+        }
         self.active = v["active"]
             .as_u64()
             .map(|n| n as usize)
@@ -540,4 +548,18 @@ fn startup_respects_signout_and_reconnect_choice() {
     let mut next = Account::default();
     next.restore_preferences(&a.preferences());
     assert!(next.startup_session().is_none());
+}
+
+#[test]
+fn migrate_empty_profile_login_defaults_once() {
+    let mut a = Account::default();
+    a.restore_preferences(&json!({"saved":[],"active":null,"auto":false,"save_login":false}));
+    assert!(a.auto && a.save_login);
+    a.auto = false;
+    a.save_login = false;
+    let mut next = Account::default();
+    next.restore_preferences(&a.preferences());
+    assert!(!next.auto && !next.save_login);
+    next.restore_preferences(&json!({"saved":[{"name":"Test"}],"auto":false,"save_login":false}));
+    assert!(!next.auto && !next.save_login);
 }
