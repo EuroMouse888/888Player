@@ -140,6 +140,8 @@ updates:updates::Updater,
 
     pending_move: Option<(String, usize, usize, String)>,
     pending_change: Option<Receiver<Result<String, String>>>,
+    pending_rating: Option<(String, bool)>,
+    liked: std::collections::HashSet<String>,
     links: Vec<(String, String)>,
     playlist_edit: Option<editor::Editor>,
     playlists: Vec<(String, String)>,
@@ -209,6 +211,9 @@ impl Drop for Player {
 }
 impl Player {
     fn browse(&mut self, name: String, id: String) {
+        if id != "FEmusic_liked_playlists" {
+            self.account.checking = false;
+        }
         if id=="home-songs" && !self.library.cache.contains_key(&id) {
             self.browse("Home".into(),"FEmusic_home".into());
             return;
@@ -272,6 +277,11 @@ impl Player {
             let publish = |page:&music::Page| tx.send((false,Ok(page.clone()))).is_ok();
             let result = if id=="FEmusic_explore" {
                 explore::load(session,seeds,&publish)
+            } else if id == "FEmusic_liked_playlists" {
+                playlist::load_library(
+                    || playlist::browse(&id, session.clone(), &publish),
+                    std::thread::sleep,
+                )
             } else {playlist::browse(&id,session,&publish)};
             let _ = tx.send((true, result));
         });
@@ -292,6 +302,9 @@ impl Player {
         }
         let (tx, rx) = channel();
         self.pending_change = Some(rx);
+        if matches!(action.as_str(), "Like" | "Dislike" | "Remove rating") {
+            self.pending_rating = Some((id.clone(), action == "Like"));
+        }
         std::thread::spawn(move || {
             let _ = tx.send(match session {
                 Some(g) => g.change(&action, &id),
@@ -546,6 +559,9 @@ impl Player {
     fn poll(&mut self) {
         if let Some(result) = self.pending_change.as_ref().and_then(|r| r.try_recv().ok()) {
             self.pending_change = None;
+            if let Some((id, liked)) = self.pending_rating.take().filter(|_| result.is_ok()) {
+                if liked { self.liked.insert(id); } else { self.liked.remove(&id); }
+            }
             if let Some((section,from,to,item))=self.pending_move.take() {
                 self.library.cache.remove(&section);
                 if result.is_err() && self.section==section && from<self.results.len()
@@ -575,7 +591,11 @@ impl Player {
                 self.page = None
             }
             match result {
-                Ok(p) => self.receive_page(p, done),
+                Ok(p) => {
+                    self.account.checking = false;
+                    self.receive_page(p, done)
+                }
+                Err(e) if self.section == "FEmusic_liked_playlists" => self.library_failed(e),
                 Err(e) => self.status = e,
             }
         }
@@ -832,7 +852,9 @@ self.downloader.poll();
                                     .theme
                                     .action_button(
                                         ui,
-                                        if self.account.name.is_empty() || self.settings.data["hide_account_name"] == true {
+                                        if self.account.checking && self.page.is_some() {
+                                            "Connecting..."
+                                        } else if self.account.name.is_empty() || self.settings.data["hide_account_name"] == true {
                                             "Google account"
                                         } else {
                                             &self.account.name
@@ -1015,6 +1037,18 @@ self.downloader.poll();
                                     {
                                         self.repeat = (self.repeat + 1) % 3
                                     }
+                                    let id = track.url.strip_prefix(music::VIDEO)
+                                        .and_then(|s| s.split(['&', '#']).next()).filter(|s| !s.is_empty());
+                                    let liked = id.is_some_and(|id| self.liked.contains(id));
+                                    let like = ui.add_enabled_ui(id.is_some() && self.pending_change.is_none(), |ui| {
+                                        self.theme.control(ui, if liked {"like_on"} else {"like_off"},
+                                            if liked {"Remove like"} else {"Like on YouTube"})
+                                    }).inner;
+                                    if like.on_disabled_hover_text("Requires a YouTube track and no pending update").clicked() {
+                                        if let Some(id) = id {
+                                            self.change(if liked {"Remove rating"} else {"Like"}.into(), id.into());
+                                        }
+                                    }
                                     let art = self.settings.data["art_background"] == true;
                                     if self.theme.control(ui, if art {"art_on"} else {"art_off"},
                                         if art {"Hide artwork background"} else {"Use current artwork as background"}).clicked() {
@@ -1022,17 +1056,9 @@ self.downloader.poll();
                                         self.settings.changed = Some(Instant::now());
                                         ctx.request_repaint();
                                     }
-                                    if self
-                                        .theme
-                                        .action_button(
-                                            ui,
-                                            if self.theme.data["video_panel"]["visible"] == true {
-                                                "Hide video"
-                                            } else {
-                                                "Video"
-                                            },
-                                        )
-                                        .clicked()
+                                    let visible = self.theme.data["video_panel"]["visible"] == true;
+                                    if self.theme.control(ui, if visible {"video_on"} else {"video_off"},
+                                        if visible {"Hide video"} else {"Show video"}).clicked()
                                     {
                                         self.video_initial = None;
                                         self.theme.data["video_panel"]["visible"] = Value::Bool(
@@ -1044,7 +1070,8 @@ self.downloader.poll();
                                         self.settings.changed = Some(Instant::now())
                                     }
                                     let fade=self.settings.data["crossfade"]==true;
-                                    if self.theme.action_button(ui,if fade {"Fade on"} else {"Fade off"}).on_hover_text("Crossfade").clicked(){
+                                    if self.theme.control(ui, if fade {"fade_on"} else {"fade_off"},
+                                        if fade {"Disable crossfade"} else {"Enable crossfade"}).clicked(){
                                         self.settings.data["crossfade"]=(!fade).into();
                                         self.settings.changed=Some(Instant::now());
                                     }

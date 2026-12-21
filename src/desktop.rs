@@ -131,7 +131,12 @@ fn native_windows() {
         fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
             self.player.update(ctx, frame);
             let n = ctx.input(|i| i.raw.viewports.len());
-            if self.player.video.has_frame() && self.player.obstruction.is_some() {
+            let video = VIDEO.get().0 as HWND;
+            if self.player.video.has_frame() && !video.is_null() && unsafe {
+                let style = GetWindowLongPtrW(video, GWL_EXSTYLE) as u32;
+                GetWindow(video, GW_OWNER) == self.player.owner as HWND
+                    && style & WS_EX_APPWINDOW == 0 && style & WS_EX_TOOLWINDOW != 0
+            } {
                 self.count.fetch_max(n, Ordering::Relaxed);
             }
             if self.started.elapsed() > Duration::from_secs(5) {
@@ -199,7 +204,7 @@ fn native_windows() {
     let _ = std::fs::remove_file(file);
     let n = observed.load(Ordering::Relaxed);
     println!("Native viewports with decoded video: {n}");
-    assert_eq!(n, 1);
+    assert_eq!(n, 2);
 }
 
 // eframe creates the secondary HWND. Only attach the matching top-level
@@ -240,6 +245,14 @@ pub fn own_video(owner: isize, title: &str) -> bool {
                 SetWindowLongPtrW(candidate, GWLP_HWNDPARENT, owner);
             }
             if GetWindow(candidate, GW_OWNER) == root {
+                // Keep a movable top-level video without a second taskbar button.
+                let style = GetWindowLongPtrW(candidate, GWL_EXSTYLE) as u32;
+                let tool = (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+                if style != tool {
+                    SetWindowLongPtrW(candidate, GWL_EXSTYLE, tool as isize);
+                    SetWindowPos(candidate, null_mut(), 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                }
                 if SetWindowSubclass(candidate, Some(video_move), 2, 0) == 0 {return false;}
                 MANUAL.set(false);
                 LAYOUT.set(None);

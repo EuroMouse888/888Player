@@ -26,6 +26,7 @@ pub struct Account {
     save_login: bool,
     mode: String,
     selected: Option<usize>,
+    pub(super) checking: bool,
 }
 impl Account {
     pub fn preferences(&self) -> Value {
@@ -184,7 +185,23 @@ impl Account {
     }
 }
 impl Player {
+    pub(super) fn library_failed(&mut self, error: String) {
+        self.account.checking = false;
+        self.status = error.clone();
+        let lower = error.to_ascii_lowercase();
+        if ["session expired", "invalid_grant", "expired or revoked",
+            "invalid authentication credentials", "login required", "sign in to confirm"]
+            .iter().any(|text| lower.contains(text))
+        {
+            self.account.message = format!("{error} Sign in again. Your saved profile is still on this PC.");
+            self.account.open = true;
+        }
+    }
+
     fn clear_account(&mut self) {
+        self.liked.clear();
+        self.pending_rating = None;
+        self.account.checking = false;
         self.stop();
         self.resolve = None;
         self.source.clear();
@@ -231,6 +248,7 @@ impl Player {
                 music::use_session(source);
                 a.google = session;
                 a.name = name;
+                a.checking = true;
                 self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
             } else if a.auto && a.active.is_some() {
                 a.selected = a.active;
@@ -248,6 +266,7 @@ impl Player {
             self.account.code = None;
             match result {
                 Ok((name, session, source)) => {
+                    self.account.message.clear();
                     let restoring = self.account.mode == "restore";
                     self.clear_account();
                     if restoring || self.account.save_login || self.account.mode == "saved" {
@@ -333,6 +352,8 @@ impl Player {
                 ui.heading(&self.account.name);
                 ui.horizontal(|ui| {
                     if ui.button("Refresh playlists").clicked() {
+                        self.account.message.clear();
+                        self.account.checking = true;
                         self.library.cache.clear();
                         self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
                         self.account.open = false
@@ -347,6 +368,10 @@ impl Player {
                         self.persist(true)
                     }
                 });
+                #[cfg(windows)]
+                if self.account.google.is_none() && ui.button("Sign in again with Google").clicked() {
+                    self.account.connect("signin", ctx);
+                }
             }
             ui.heading("Saved on this PC");
             ui.checkbox(&mut self.account.auto, "Reconnect last account on startup");
@@ -518,7 +543,7 @@ fn encrypted_account_survives_restart_and_upgrade() {
     assert!(p.account.save_login && p.account.auto);
     let source = json!({"cookie":"synthetic-restart-cookie"});
     p.account.remember("Test", None, Some(&source));
-    p.persist(true);
+    // Close immediately, before the debounced settings write runs.
     drop(p);
     let bytes = std::fs::read(&path).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-restart-cookie"));
@@ -533,6 +558,21 @@ fn encrypted_account_survives_restart_and_upgrade() {
         assert_eq!(music.as_ref(), Some(&source));
     }
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn failed_library_load_preserves_remembered_account() {
+    let mut p = Player::default();
+    p.account.restore_preferences(&Value::Null);
+    p.account.remember("Test", None, Some(&json!({"cookie":"synthetic"})));
+    let before = p.account.preferences();
+    p.account.checking = true;
+    p.library_failed("Cannot reach YouTube Music".into());
+    assert!(!p.account.checking && !p.account.open);
+    p.library_failed("YouTube Music session expired".into());
+    assert!(p.account.open);
+    assert_eq!(p.account.preferences(), before);
+    assert!(p.account.startup_session().is_some());
 }
 
 #[test]

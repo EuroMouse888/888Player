@@ -22,6 +22,12 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.0.6
+
+- Drag video anywhere on the desktop with one Windows taskbar entry for the player.
+- Like the current YouTube track from the heart next to Repeat. Video and crossfade now have icons.
+- Remembered accounts retry playlist loading after temporary connection failures.
+
 ## New in 1.0.5
 
 - Repeat handles mismatched track durations and playback errors near the end of a song.
@@ -62,7 +68,7 @@ Remembered accounts now reopen from the encrypted Windows profile after restarts
 
 ### Window, video and themes
 
-- **Embedded video** — Move and resize video inside the player and set its resolution and frame rate.
+- **Floating video** — Move and resize video anywhere on the desktop and set its resolution and frame rate.
 - **Custom desktop layout** — Resize panels, adjust window opacity and keep the player on top of other apps.
 - **Now-playing title** — Show the current song beside your own app name in the Windows title bar.
 - **Theme editor** — Choose from nine presets or customize the default look, change fonts, row spacing, button shapes, images and slider styles, then export your design.

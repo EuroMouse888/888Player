@@ -95,6 +95,39 @@ pub fn related(seeds: &[Track], seen: &mut std::collections::HashSet<String>) ->
         t.artist.is_empty() || *n <= 3
     }).take(12).collect()
 }
+pub(super) fn load_library(
+    mut load: impl FnMut() -> Result<music::Page, String>,
+    mut wait: impl FnMut(Duration),
+) -> Result<music::Page, String> {
+    let mut result = load();
+    for delay in [2, 5, 15] {
+        let Err(error) = &result else { break };
+        if !["Cannot reach", "Invalid Google response", "Invalid YouTube Music response",
+            "The service is currently unavailable", "Internal error encountered"]
+            .iter().any(|prefix| error.starts_with(prefix))
+        {
+            break;
+        }
+        wait(Duration::from_secs(delay));
+        result = load();
+    }
+    result
+}
+
+#[test]
+fn library_retries_network_errors_only() {
+    let mut attempts = 0;
+    let result = load_library(|| {
+        attempts += 1;
+        if attempts < 3 { Err("Cannot reach YouTube Music".into()) }
+        else { Ok(music::Page::default()) }
+    }, |_| {});
+    assert!(result.is_ok());
+    assert_eq!(attempts, 3);
+    assert!(load_library(|| Err("YouTube Music session expired".into()),
+        |_| panic!("Do not retry expired credentials")).is_err());
+}
+
 pub fn browse(
     id: &str,
     session: Option<google::Session>,

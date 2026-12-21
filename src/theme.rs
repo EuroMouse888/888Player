@@ -630,6 +630,42 @@ impl Theme {
                 );
             }
         }
+        if matches!(key, "like_on" | "like_off" | "video_on" | "video_off" | "fade_on" | "fade_off") {
+            let ink = self.color("botones", "color_texto", ui.visuals().text_color());
+            let line = Stroke::new((size * 0.044).max(1.2), ink);
+            let p = |x: f32, y: f32| rect.center() + vec2(x,y) * (size / 36.);
+            if key.starts_with("like_") {
+                let points: Vec<Pos2> = (0..=48).map(|i| {
+                    let t = i as f32 * std::f32::consts::TAU / 48.;
+                    p(10. * t.sin().powi(3), -1.5 - 0.62 * (13.*t.cos() - 5.*(2.*t).cos()
+                        - 2.*(3.*t).cos() - (4.*t).cos()))
+                }).collect();
+                if key == "like_on" {
+                    let red = Color32::from_rgb(240, 65, 92);
+                    for pair in points.windows(2) {
+                        painter.add(Shape::convex_polygon(vec![rect.center(), pair[0], pair[1]], red, Stroke::NONE));
+                    }
+                    painter.add(Shape::closed_line(points, Stroke::new(line.width, red)));
+                } else {
+                    painter.add(Shape::closed_line(points, line));
+                }
+            } else {
+                if key.starts_with("video_") {
+                    painter.rect_stroke(Rect::from_min_max(p(-10.,-7.),p(10.,7.)),2.,line);
+                    painter.add(Shape::convex_polygon(vec![p(-2.,-4.),p(4.,0.),p(-2.,4.)],ink,Stroke::NONE));
+                } else {
+                    for side in [-1.,1.] {
+                        painter.add(Shape::line(vec![p(-10.,6.*side),p(-6.,6.*side),
+                            p(6.,-6.*side),p(10.,-6.*side)], line));
+                        painter.add(Shape::line(vec![p(7.,-6.*side-3.),p(10.,-6.*side),p(7.,-6.*side+3.)],line));
+                    }
+                }
+                if key.ends_with("_on") {
+                    painter.line_segment([p(-5.,11.),p(5.,11.)],Stroke::new(2.5_f32,ink));
+                }
+            }
+            return r.on_hover_text(label);
+        }
         if matches!(key, "art_on" | "art_off") {
             let ink = self.color("botones", "color_texto", ui.visuals().text_color());
             let bounds = Rect::from_center_size(rect.center(), vec2(size * 0.53, size * 0.40));

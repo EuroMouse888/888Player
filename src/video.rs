@@ -326,6 +326,7 @@ impl Player {
             return;
         }
 
+        let origin = desktop::origin(ctx);
         let size = vec2(
             self.theme.num("video_panel", "w", 480.).clamp(180., 3840.),
             self.theme.num("video_panel", "h", 300.).clamp(120., 2160.),
@@ -345,9 +346,9 @@ impl Player {
             vec2(saved["width"].as_f64().unwrap() as f32,saved["height"].as_f64().unwrap() as f32)
         } else {reference};
         let placement=Placement{reference,offset,size};
-        let bounds = ctx.available_rect();
-        let parent = ctx.screen_rect().size();
-        let target = placement.fit(parent);
+        let parent=ctx.input(|i|i.viewport().inner_rect).unwrap_or_else(||ctx.screen_rect()).size();
+        let target=placement.fit(parent).translate(origin.to_vec2());
+        let dpi=ctx.pixels_per_point();
         let title = format!(
             "{}   [{}p]",
             self.lastfm.title(&self.lastfm.edited(track)),
@@ -368,39 +369,51 @@ impl Player {
         let mut visible = true;
         let mut quality=None;
         let mut geometry = None;
-        if bounds.width() < 180. || bounds.height() < 120. { return; }
-        let constrain = |r: Rect| {
-            let size = r.size().max(vec2(180.,120.)).min(bounds.size());
-            Rect::from_min_size(r.min.max(bounds.min).min(bounds.max-size), size)
-        };
-        let panel = constrain(self.video_initial.unwrap_or(target));
-        self.obstruction = Some(panel);
-        let mut pending = self.video_initial;
-        Area::new(Id::new("embedded-video"))
-            .fixed_pos(panel.min).movable(false).constrain(false)
-            .show(ctx, |ui| {
-                ui.set_min_size(panel.size());
-                let mut header = panel;
-                header.max.y = header.min.y + 26.;
-                ui.painter().rect_filled(header, 0., bar);
-                let mut close = header;
-                close.min.x = close.max.x - 28.;
-                header.max.x = close.min.x;
-                ui.painter().with_clip_rect(header).text(header.left_center()+vec2(6.,0.),
-                    Align2::LEFT_CENTER, &title, FontId::proportional(14.), fg);
-                if ui.put(close, Button::new(RichText::new("×").color(fg)).frame(false)).clicked() {
-                    visible = false;
+        let initial = *self
+            .video_initial
+            .get_or_insert(target);
+        let mut builder = ViewportBuilder::default()
+            .with_title(&title)
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_inner_size(initial.size())
+            .with_min_inner_size([180., 120.])
+            .with_position(initial.min)
+            .with_window_level(WindowLevel::Normal);
+        builder.icon = self.theme.icon.clone();
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("video-window"), builder, |c, _| {
+            #[cfg(windows)]
+            let owned=desktop::own_video(self.owner, &title);
+            let info = c.input(|i| i.viewport().clone());
+            let detached=info.fullscreen==Some(true) || info.maximized==Some(true) || info.minimized==Some(true);
+            if !detached {
+                self.obstruction=Some(info.outer_rect.unwrap_or(target).translate(-origin.to_vec2()));
+            }
+            if info.close_requested() {
+                visible = false;
+                return;
+            }
+            #[cfg(target_os="linux")]
+            if !detached {
+                if let Some(rect) = info.inner_rect {
+                    let pos = rect.min - origin;
+                    if rect.size() != target.size() || pos != target.min - origin {
+                        geometry = Some((pos, rect.size(), parent));
+                    }
                 }
-                let drag = ui.interact(header, Id::new("move-video"), Sense::drag())
-                    .on_hover_cursor(CursorIcon::Grab);
-                if drag.dragged() {
-                    pending = Some(constrain(panel.translate(drag.drag_delta())));
-                }
-                let mut rect = panel;
-                rect.min.y = header.max.y;
-                ui.painter().rect_filled(rect, 0., bg);
-                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                    ui.set_clip_rect(rect);
+            }
+            #[cfg(windows)]
+            if owned {
+                geometry=desktop::layout_video(self.owner,placement,dpi,detached);
+            }
+            let (close, _) = self.theme.bar(c, &title, bar, fg, true);
+            visible = !close;
+
+            CentralPanel::default()
+                .frame(Frame::none().fill(bg))
+                .show(c, |ui| {
+                    let rect = ui.max_rect();
                     if let Some(tex) = &v.texture {
                         ui.painter().image(
                             tex.id(),
@@ -440,9 +453,10 @@ impl Player {
                     let resize = ui
                         .interact(grip, Id::new("resize-video"), Sense::drag())
                         .on_hover_cursor(CursorIcon::ResizeNwSe);
-                    if resize.dragged() {
-                        let dims = (panel.size()+resize.drag_delta()).min(bounds.max-panel.min);
-                        pending = Some(constrain(Rect::from_min_size(panel.min, dims)));
+                    if resize.drag_started() {
+                        c.send_viewport_cmd(ViewportCommand::BeginResize(
+                            ResizeDirection::SouthEast,
+                        ))
                     }
                     ui.painter().line_segment(
                         [grip.left_bottom(), grip.right_top()],
@@ -450,12 +464,6 @@ impl Player {
                     );
                 });
         });
-        if !ctx.input(|i| i.pointer.primary_down()) {
-            if let Some(r) = pending.take() {
-                geometry = Some((r.min.to_vec2(), r.size(), parent));
-            }
-        }
-        self.video_initial = pending;
         let data = &mut self.theme.data["video_panel"];
         if let Some(h)=quality {
             let w=((h*16/9)+1)&!1;
