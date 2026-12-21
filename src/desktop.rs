@@ -131,17 +131,7 @@ fn native_windows() {
         fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
             self.player.update(ctx, frame);
             let n = ctx.input(|i| i.raw.viewports.len());
-            if self.player.video.has_frame() && {
-                let name = format!("Local test   [{}p]", self.player.theme.height());
-                let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
-                unsafe {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-                    let window = FindWindowW(std::ptr::null(), wide.as_ptr());
-                    !window.is_null()
-                        && self.player.owner != 0
-                        && GetWindow(window, GW_OWNER) as isize == self.player.owner
-                }
-            } {
+            if self.player.video.has_frame() && self.player.obstruction.is_some() {
                 self.count.fetch_max(n, Ordering::Relaxed);
             }
             if self.started.elapsed() > Duration::from_secs(5) {
@@ -191,15 +181,12 @@ fn native_windows() {
             let mut p = Player::default();
             p.theme = theme::Theme::active();
             p.theme.data["video_panel"]["visible"] = true.into();
-            p.custom = true;
-            p.editor.video_tab();
             p.queue.push(Track {
                 title: "Local test".into(),
                 url: name,
                 len: 9.,
                 ..Default::default()
             });
-            p.details = p.queue.first().cloned();
             p.play(0);
             Ok(Box::new(Check {
                 player: p,
@@ -212,7 +199,7 @@ fn native_windows() {
     let _ = std::fs::remove_file(file);
     let n = observed.load(Ordering::Relaxed);
     println!("Native viewports with decoded video: {n}");
-    assert!(n >= 4);
+    assert_eq!(n, 1);
 }
 
 // eframe creates the secondary HWND. Only attach the matching top-level

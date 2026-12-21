@@ -22,6 +22,12 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.0.5
+
+- Repeat handles mismatched track durations and playback errors near the end of a song.
+- Video now plays inside the main window. Drag the title bar to move it or the bottom-right corner to resize it.
+- Import song metadata and play counts from JSON with **Settings → General → Load cache**.
+
 ## New in 1.0.4
 
 Remembered accounts now reopen from the encrypted Windows profile after restarts and updates, even when YouTube Music is temporarily unreachable. Expired or revoked credentials still require a new sign-in.
@@ -56,7 +62,7 @@ Remembered accounts now reopen from the encrypted Windows profile after restarts
 
 ### Window, video and themes
 
-- **Floating video** — Move and resize video independently of the library, set its resolution and frame rate, or bring it back to the main window.
+- **Embedded video** — Move and resize video inside the player and set its resolution and frame rate.
 - **Custom desktop layout** — Resize panels, adjust window opacity and keep the player on top of other apps.
 - **Now-playing title** — Show the current song beside your own app name in the Windows title bar.
 - **Theme editor** — Choose from nine presets or customize the default look, change fonts, row spacing, button shapes, images and slider styles, then export your design.
@@ -121,7 +127,7 @@ Sign in, open **Playlists** and right-click a playlist card or its sidebar entry
 - **Playback** — Play, pause, skip, seek with the progress slider, adjust volume, shuffle and cycle repeat modes. Press **Space** to play or pause when you are outside a text field.
 - **Equalizer** — Open **EQ** and choose Flat, Bass, Voice or Bright. Fine-tune the 60 Hz, 250 Hz, 1 kHz, 4 kHz and 12 kHz bands.
 - **Transitions** — Enable preloading for neighboring tracks. Turn on audio crossfade and set its duration to overlap the end of one song with the beginning of the next.
-- **Video** — Show or hide the floating window, move it, resize it, maximize it or enter fullscreen. Choose the playback resolution. Use **Bring video back to main window** if it moves out of reach.
+- **Video** — Show or hide the video panel, move it, resize it and choose the playback resolution.
 - **Windows integration** — Enable Windows media controls and Now Playing to control playback outside the app.
 - **Downloads** — For media you have permission to save, choose **Download MP3** or **Download MP4** from the song menu. Set the destination in **Customize → General**. You can cancel an active download.
 

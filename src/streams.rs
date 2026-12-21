@@ -129,6 +129,13 @@ pub struct Recovery {
 
 }
 impl Player {
+    // A successful decoder EOF is more reliable than an estimated YouTube duration.
+    // A failed decoder must have played nearly the entire known track.
+    pub(super) fn reached_end(&self, clean: bool) -> bool {
+        self.queue.get(self.index).is_some_and(|t| {
+            clean || (t.len > 0. && self.offset >= t.len - (t.len * 0.03).min(4.))
+        })
+    }
     pub fn monitor(&mut self) {
         if self.start.is_none() {
             self.recovery.progress = None;
@@ -146,7 +153,11 @@ impl Player {
             *state = (Instant::now(), at)
         } else if state.0.elapsed() > Duration::from_secs(18) {
             self.stop();
-            self.recover("Audio stream stalled".into())
+            if self.repeat != 0 && self.reached_end(false) {
+                self.advance(true)
+            } else {
+                self.recover("Audio stream stalled".into())
+            }
         }
     }
     pub fn recover(&mut self, error: String) {
@@ -182,6 +193,18 @@ impl Player {
             self.fallback(error)
         }
     }
+}
+#[test]
+fn repeat_handles_duration_mismatch_and_late_errors() {
+    let mut p = Player::default();
+    p.queue.push(Track { len: 180., ..Default::default() });
+    p.offset = 172.;
+    assert!(p.reached_end(true));
+    assert!(!p.reached_end(false));
+    p.offset = 179.;
+    assert!(p.reached_end(false));
+    p.queue[0].len = 0.;
+    assert!(!p.reached_end(false));
 }
 #[test]
 fn formats_select_closest_resolution() {

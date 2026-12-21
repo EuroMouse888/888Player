@@ -519,6 +519,7 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
     /// General application settings: download folder, font size, updater, etc.
     fn general_tab(ui: &mut Ui, settings: &mut settings::Settings, fm:&mut lastfm::LastFm, theme: &theme::Theme, _ctx: &Context) {
         ui.heading("General settings");
+        fm.cache_settings(ui);
 
         ui.separator();
         ui.strong("Privacy");
