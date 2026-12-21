@@ -9,8 +9,20 @@
 *.lib
 *.zip
 *.7z
-!/dist/888Player.exe
-!/dist/888Player-v*-windows-x64.zip
+
+# Local themes and exported settings. Built-ins live in src and assets.
+themes/
+*.json
+!/src/default-theme.json
+*.dat
+*.jsonl
+*.sqlite*
+*.db
+Cookies
+Network/
+User Data/
+*.cookies
+*cookies*.txt
 
 # Runtime data, caches, logs and downloads
 *.WebView2/

@@ -618,11 +618,10 @@ impl Player {
         if let Some(ok) = self.audio.as_mut().and_then(audio::Audio::finished) {
             if self.promote(){return}
             self.stop();
-            let cut = self
-                .queue
-                .get(self.index)
-                .is_some_and(|t| t.url.starts_with(music::VIDEO) && t.len > self.offset + 4.);
-            if !ok || cut {
+            if self.repeat != 0 && self.reached_end(ok) {
+                self.advance(true)
+            } else if !ok || self.queue.get(self.index)
+                .is_some_and(|t| t.url.starts_with(music::VIDEO) && t.len > self.offset + 4.) {
                 self.recover("Playback interrupted".into())
             } else {
                 self.advance(true)

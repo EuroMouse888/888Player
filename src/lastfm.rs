@@ -374,23 +374,7 @@ impl LastFm {
                 if let Err(e)=std::env::current_exe().and_then(|exe|Command::new(exe).arg("--lastfm-web").spawn()){self.status=e.to_string();}
             }
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(self.metadata(), Button::new("Load cache"))
-                    .clicked()
-                {
-                    match chooser::load_json() {
-                        Ok(Some((_, v))) => {
-                            let n = self.merge(&v);
-                            if n > 0 {
-                                self.store_cache()
-                            } else {
-                                self.cache_status = "No recognized songs or counts".into()
-                            }
-                        }
-                        Err(e) => self.cache_status = e,
-                        _ => (),
-                    }
-                }
+                self.load_cache_button(ui);
                 if ui.button("Export cache").clicked() {
                     self.cache_status = if self.local_meta() && !self.fm_meta() {
                         chooser::save_json(&self.history.cache)
@@ -538,6 +522,27 @@ impl LastFm {
     fn user(&self) -> &str {
         self.state["username"].as_str().unwrap_or("local")
     }
+    pub fn load_cache_button(&mut self, ui: &mut Ui) {
+        if ui.add_enabled(self.metadata(), Button::new("Load cache"))
+            .on_disabled_hover_text("Enable local or Last.fm metadata saving first")
+            .clicked()
+        {
+            match chooser::load_json() {
+                Ok(Some((_, v))) if self.merge(&v) > 0 => self.store_cache(),
+                Ok(Some(_)) => self.cache_status = "No recognized songs or counts".into(),
+                Err(e) => self.cache_status = e,
+                Ok(None) => (),
+            }
+        }
+    }
+
+    pub fn cache_settings(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            self.load_cache_button(ui);
+            ui.label(&self.cache_status);
+        });
+    }
+
     fn merge(&mut self, v: &Value) -> usize {
         let mut n = 0;
         let user = self.user().to_owned();
