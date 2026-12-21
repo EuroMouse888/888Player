@@ -175,7 +175,9 @@ updates:updates::Updater,
     index: usize,
     show_queue: bool,
     search: Option<Receiver<Result<String, String>>>,
-    resolve: Option<Receiver<Result<String, String>>>,
+    resolve: Option<streams::PendingAudio>,
+    retry_audio: Option<Instant>,
+    audio_attempts: u8,
     source: String,
     audio: Option<audio::Audio>,
     seek_preview: Option<f32>,
@@ -377,6 +379,8 @@ impl Player {
         self.status.clear();
     }
     fn stop(&mut self) {
+        self.retry_audio = None;
+        self.audio_attempts = 0;
         self.deck.incoming=None;
         self.deck.shuffle_target=None;
         self.video.stop();
@@ -438,17 +442,11 @@ impl Player {
                 return;
             }
         }
-        let (tx, rx) = channel();
-        self.resolve = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(if PathBuf::from(&url).is_file() {
-                Ok(url)
-            } else {
-                streams::lookup(&url, 0)
-            });
-        });
+        self.source.clear();
+        self.resolve = Some(streams::PendingAudio::new(url));
     }
     fn resume(&mut self) {
+        self.retry_audio = None;
         if self.source.is_empty() {
             return;
         }
@@ -460,15 +458,28 @@ impl Player {
             match audio::Audio::start(&self.source,self.offset,self.volume,warm) {
                 Ok(audio) => self.audio = Some(audio),
                 Err(e) => {
-                    self.status = e;
+                    if self.audio_attempts < 3 {
+                        self.audio_attempts += 1;
+                        self.retry_audio = Some(Instant::now() +
+                            Duration::from_millis(250 << (self.audio_attempts - 1)));
+                        self.status = format!("Retrying audio ({}/3): {e}", self.audio_attempts);
+                    } else {
+                        self.audio_attempts = 0;
+                        self.status = format!("Could not start audio: {e}");
+                        self.video.stop();
+                    }
                     return;
                 }
             }
         }
         self.start = Some(Instant::now());
+        self.audio_attempts = 0;
         self.status.clear();
     }
     fn pause(&mut self) {
+        self.retry_audio = None;
+        self.audio_attempts = 0;
+        self.resolve = None;
         if let Some(audio) = &self.audio {
             audio.pause(true)
         }
@@ -618,7 +629,10 @@ impl Player {
                 Err(e) => self.status = e,
             }
         }
-        if let Some(r) = self.resolve.as_ref().and_then(|r| r.try_recv().ok()) {
+        if self.retry_audio.is_some_and(|at| Instant::now() >= at) {
+            self.resume();
+        }
+        if let Some(r) = self.resolve.as_ref().and_then(streams::PendingAudio::poll) {
             self.resolve = None;
             match r {
                 Ok(s) => {
@@ -751,7 +765,7 @@ self.downloader.poll();
             self.settings.changed = Some(Instant::now());
             self.editor.sync_stickers(&self.theme.data);
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.start.is_some() {
+        ctx.request_repaint_after(Duration::from_millis(if self.start.is_some() || self.resolve.is_some() || self.retry_audio.is_some() {
             33
         } else {
             180

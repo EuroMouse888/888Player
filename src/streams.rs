@@ -122,6 +122,29 @@ pub fn lookup(link: &str, height: u32) -> Result<String, String> {
         Err(e) => { forget(link); Err(e.clone()) },
     }
 }
+pub(super) struct PendingAudio {
+    rx: Receiver<Result<String, String>>,
+    since: Instant,
+}
+impl PendingAudio {
+    pub(super) fn new(url: String) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(lookup(&url, 0));
+        });
+        Self { rx, since: Instant::now() }
+    }
+    pub(super) fn poll(&self) -> Option<Result<String, String>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Disconnected) => Some(Err("Audio lookup stopped".into())),
+            Err(TryRecvError::Empty) if self.since.elapsed() >= Duration::from_secs(25) =>
+                Some(Err("Audio lookup timed out".into())),
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Recovery {
     attempts: usize,
@@ -184,16 +207,24 @@ impl Player {
             if self.theme.data["video_panel"]["visible"] == true {
                 self.video.prepare_at(&link, self.theme.height())
             }
-            let (tx, rx) = channel();
-            self.resolve = Some(rx);
-            std::thread::spawn(move || {
-                let _ = tx.send(lookup(&link, 0));
-            });
+            self.resolve = Some(PendingAudio::new(link));
         } else {
             self.fallback(error)
         }
     }
 }
+#[test]
+fn pending_audio_never_waits_forever() {
+    let (tx, rx) = channel();
+    let mut request = PendingAudio { rx, since: Instant::now() };
+    assert!(request.poll().is_none());
+    request.since -= Duration::from_secs(26);
+    assert!(matches!(request.poll(), Some(Err(_))));
+    drop(tx);
+    request.since = Instant::now();
+    assert!(matches!(request.poll(), Some(Err(_))));
+}
+
 #[test]
 fn repeat_handles_duration_mismatch_and_late_errors() {
     let mut p = Player::default();

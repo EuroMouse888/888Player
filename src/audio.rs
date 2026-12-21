@@ -386,15 +386,15 @@ fn windows_audio_output() {
         .unwrap()
         .success());
     let mut player = Player::default();
-    player.source = file.into();
-    player.offset = 1.;
+    player.queue.push(Track { url: file.into(), len: 6., ..Default::default() });
     player.volume = 30.;
-    player.resume();
-    assert!(player.audio.is_some(), "{}", player.status);
+    player.play(0);
     let deadline = Instant::now() + Duration::from_secs(8);
     while player.pos() < 1.25 && Instant::now() < deadline {
+        player.poll();
         std::thread::sleep(Duration::from_millis(20))
     }
+    assert!(player.audio.is_some(), "{}", player.status);
     let first = player.pos();
     assert!(first >= 1.25);
     let id = player.audio.as_ref().unwrap().child.id();

@@ -305,7 +305,7 @@ impl Player {
         self.obstruction=None;
         if self.theme.data["video_panel"]["visible"] != true
             || self.queue.get(self.index).is_none()
-            || (self.source.is_empty() && self.resolve.is_none())
+            || (self.audio.is_none() && self.resolve.is_none() && self.retry_audio.is_none())
         {
             self.video.stop();
             return;
