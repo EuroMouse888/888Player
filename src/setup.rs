@@ -10,8 +10,24 @@ fn paths() -> Vec<PathBuf> {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|p| p.is_absolute()),
     );
-    dirs.push(local().join("Microsoft/WinGet/Links"));
+    dirs.insert(1, local().join("Microsoft/WinGet/Links"));
     dirs.insert(1, local().join("Programs/Python/Python312"));
+    // WinGet can update the user's PATH without updating this running process.
+    // Discover the new package directories even when portable links are unavailable.
+    for package in ["DenoLand.Deno", "Gyan.FFmpeg", "yt-dlp.yt-dlp"] {
+        let dir = local().join("Microsoft/WinGet/Packages")
+            .join(format!("{package}_Microsoft.Winget.Source_8wekyb3d8bbwe"));
+        if package == "Gyan.FFmpeg" {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let bin = entry.path().join("bin");
+                    if bin.join("ffmpeg.exe").is_file() { dirs.push(bin); }
+                }
+            }
+        } else {
+            dirs.push(dir);
+        }
+    }
     dirs
 }
 pub fn path() -> Option<OsString> {
@@ -25,11 +41,23 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 fn works(name: &str, args: &[&str]) -> bool {
-    resolve(name).is_some()
-        && cmd(name)
-            .args(args)
-            .output()
-            .is_ok_and(|o| o.status.success())
+    if resolve(name).is_none() { return false; }
+    let Ok(mut child) = cmd(name).args(args)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null()).spawn() else { return false; };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if start.elapsed() < Duration::from_secs(15) =>
+                std::thread::sleep(Duration::from_millis(40)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 fn python() -> bool {
     works(
@@ -40,7 +68,7 @@ fn python() -> bool {
 fn missing() -> Vec<&'static str> {
     let mut items = vec![];
     #[cfg(feature = "distribution")]
-    if wry::webview_version().is_err() {
+    if !wry::webview_version().is_ok_and(|v| !v.trim().is_empty()) {
         items.push("WebView2");
     }
     if !works("ffmpeg", &["-version"]) || !works("ffprobe", &["-version"]) {
@@ -55,7 +83,7 @@ fn missing() -> Vec<&'static str> {
     if !python() {
         items.push("Python 3.12");
     }
-    if !works("python", &["-P", "-c", "import yt_dlp"]) {
+    if !works("python", &["-P", "-c", "import yt_dlp, yt_dlp_ejs"]) {
         items.push("Python yt-dlp module");
     }
     items
@@ -90,13 +118,12 @@ fn install_package(id: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "WinGet could not install {id} ({}). Restart 888Player and recheck.",
+            "WinGet could not install {id} ({}).",
             result.status
         ))
     }
 }
-fn install() -> Result<(), String> {
-    let items = missing();
+fn install(items: &[&str], progress: impl Fn(&str)) -> Result<(), String> {
     let mut errors = Vec::new();
     for (name, id) in [
         ("WebView2", "Microsoft.EdgeWebView2Runtime"),
@@ -105,12 +132,25 @@ fn install() -> Result<(), String> {
         ("Python 3.12", "Python.Python.3.12"),
     ] {
         if items.contains(&name) {
+            progress(name);
             if let Err(e) = install_package(id) {
                 errors.push(e);
             }
         }
     }
-    if python() && !works("python", &["-P", "-c", "import yt_dlp"]) {
+    let runtime = settings::location("runtime");
+    let private = runtime.join("Scripts/python.exe");
+    if !python() && private.is_file() {
+        // A venv can point to an interpreter removed by a Python upgrade.
+        let base = local().join("Programs/Python/Python312/python.exe");
+        if base.is_file() {
+            progress("Python environment");
+            let _ = Command::new(base).creation_flags(0x08000000)
+                .args(["-I", "-m", "venv", "--upgrade"]).arg(&runtime).output();
+        }
+    }
+    if python() && (items.contains(&"Python yt-dlp module") || items.contains(&"yt-dlp") || items.contains(&"Python 3.12")) {
+        progress("Python yt-dlp module");
         let dir = settings::location("runtime");
         let exe = dir.join("Scripts/python.exe");
         if !exe.exists()
@@ -133,6 +173,8 @@ fn install() -> Result<(), String> {
                     "install",
                     "--disable-pip-version-check",
                     "--no-input",
+                    "--upgrade",
+                    "--force-reinstall",
                     "yt-dlp[default]",
                 ])
                 .output()
@@ -142,6 +184,7 @@ fn install() -> Result<(), String> {
         }
     }
     if !works("yt-dlp", &["--version"]) {
+        progress("yt-dlp");
         if let Err(e) = install_package("yt-dlp.yt-dlp") {
             errors.push(e);
         }
@@ -152,89 +195,144 @@ fn install() -> Result<(), String> {
         Err(errors.join("\n"))
     }
 }
+enum State {
+    Checking,
+    Installing(String),
+    Verifying,
+    Restart,
+    Failed(String),
+    Ready,
+}
 #[derive(Default)]
 pub struct Setup {
-    started: bool,
-    open: bool,
-    status: String,
-    task: Option<Receiver<(Vec<&'static str>, String)>>,
-    items: Vec<&'static str>,
+    state: Option<State>,
+    task: Option<Receiver<State>>,
 }
 impl Setup {
-    fn run(&mut self, ctx: &Context, installing: bool) {
+    pub fn run(&mut self, ctx: &Context) {
         if self.task.is_some() {
             return;
         }
-        self.started = true;
-        self.status = if installing {
-            "Installing missing tools…"
-        } else {
-            "Checking playback tools…"
-        }
-        .into();
+        let restarted = self.state.is_none() && std::env::var_os("PLAYER888_SETUP_RESTART").is_some();
+        self.state = Some(State::Checking);
         let (tx, rx) = channel();
         self.task = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let error = if installing {
-                install().err().unwrap_or_default()
-            } else {
-                String::new()
+            let send = |state| {
+                let _ = tx.send(state);
+                ctx.request_repaint();
             };
             let items = missing();
-            let _ = tx.send((items, error));
-            ctx.request_repaint();
+            if items.is_empty() {
+                send(State::Ready);
+                return;
+            }
+            if restarted {
+                send(State::Failed(format!("Still unavailable after restart: {}", items.join(", "))));
+                return;
+            }
+            let error = install(&items, |name| send(State::Installing(name.to_owned())))
+                .err().unwrap_or_default();
+            send(State::Verifying);
+            send(verified(&missing(), error));
         });
     }
-    pub fn show(&mut self, ctx: &Context) {
-        if !self.started {
-            self.run(ctx, false);
-        }
+    pub fn blocked(&mut self, ctx: &Context) -> bool {
         if let Some(rx) = &self.task {
             match rx.try_recv() {
-                Ok((items, error)) => {
-                    self.task = None;
-                    self.items = items;
-                    self.open |= !self.items.is_empty();
-                    self.status = if self.items.is_empty() {
-                        "Playback tools are ready.".into()
-                    } else {
-                        error
+                Ok(state) => {
+                    let title = match &state {
+                        State::Checking => "Checking playback tools".into(),
+                        State::Installing(name) => format!("Installing {name}"),
+                        State::Verifying => "Verifying installation".into(),
+                        State::Restart => "Restarting".into(),
+                        State::Failed(error) => error.lines().next().unwrap_or("Setup failed").to_owned(),
+                        State::Ready => String::new(),
                     };
+                    ctx.send_viewport_cmd(ViewportCommand::Title(if title.is_empty() {
+                        APP_NAME.into()
+                    } else { format!("{APP_NAME} — {title}") }));
+                    if matches!(state, State::Ready | State::Failed(_) | State::Restart) {
+                        self.task = None;
+                    }
+                    self.state = Some(state);
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.task = None;
-                    self.open = true;
-                    self.status = "Check interrupted. Try again.".into();
+                    self.state = Some(State::Failed("Setup interrupted.".into()));
                 }
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if !self.open {
-            return;
-        }
-        let mut open = true;
-        Window::new("Playback tools").open(&mut open).default_width(420.).show(ctx,|ui|{
-            if !self.items.is_empty(){
-                ui.label(format!("Missing or unavailable: {}", self.items.join(", ")));
-                ui.label("FFmpeg plays audio. yt-dlp and Deno resolve streams. Python supports videos requiring sign-in.");
-                ui.label("Install via WinGet and PyPI. Windows may ask for permission for WebView2. This accepts the listed packages’ licenses and WinGet source agreements. Internet required.");
-            }
-            ui.label(&self.status);
-            if self.task.is_some(){ui.spinner();}else{
-                ui.horizontal(|ui|{
-                    if !self.items.is_empty() && ui.button("Install missing tools").clicked(){self.run(ctx,true);}
-                    if ui.button("Check again").clicked(){self.run(ctx,false);}
-                });
-                ui.hyperlink_to("Get App Installer (WinGet)","https://apps.microsoft.com/detail/9nblggh4nns1");
-            }
+        if matches!(self.state, None | Some(State::Ready)) { return false; }
+        ctx.request_repaint_after(Duration::from_millis(100));
+        CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.30).min(180.));
+                ui.heading("888Player");
+                ui.add_space(12.);
+                if let Some(State::Failed(error)) = &self.state {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                    ui.hyperlink_to("Get App Installer (WinGet)", "https://apps.microsoft.com/detail/9nblggh4nns1");
+                    if ui.button("Retry").clicked() { self.run(ctx); }
+                } else {
+                    ui.spinner();
+                    match &self.state {
+                        Some(State::Installing(name)) => ui.label(format!("Installing {name}…")),
+                        Some(State::Verifying) => ui.label("Verifying installation…"),
+                        Some(State::Restart) => ui.label("Restarting 888Player…"),
+                        _ => ui.label("Checking playback tools…"),
+                    };
+                    ui.weak("Missing tools install automatically via WinGet and PyPI. Windows may request permission.");
+                }
+                if ui.button("Exit").clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            });
         });
-        self.open = open;
+        if matches!(self.state, Some(State::Restart)) {
+            match std::env::current_exe().and_then(|exe| Command::new(exe)
+                .env("PLAYER888_SETUP_RESTART", "1").spawn()) {
+                Ok(_) => {
+                    self.state = Some(State::Checking);
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                Err(e) => self.state = Some(State::Failed(format!("Restart failed: {e}"))),
+            }
+        }
+        true
     }
     pub fn button(&mut self, ui: &mut Ui) {
         if ui.button("Playback tools").clicked() {
-            self.open = true;
-            self.run(ui.ctx(), false);
+            self.run(ui.ctx());
         }
     }
+}
+
+fn verified(items: &[&str], error: String) -> State {
+    if items.is_empty() { State::Restart }
+    else { State::Failed(format!("Unavailable: {}\n{error}", items.join(", "))) }
+}
+
+#[test]
+fn setup_requires_verified_tools() {
+    assert!(matches!(verified(&["WebView2"], String::new()), State::Failed(_)));
+    assert!(matches!(verified(&[], String::new()), State::Restart));
+}
+
+#[test]
+fn setup_blocks_until_ready() {
+    let ctx = Context::default();
+    let (tx, rx) = channel();
+    let mut setup = Setup { state: Some(State::Checking), task: Some(rx) };
+    for state in [State::Checking, State::Installing("FFmpeg".into()), State::Verifying,
+                  State::Failed("Network unavailable".into())] {
+        tx.send(state).unwrap();
+        let _ = ctx.run(RawInput::default(), |ctx| assert!(setup.blocked(ctx)));
+    }
+    let (tx, rx) = channel();
+    setup.task = Some(rx);
+    tx.send(State::Ready).unwrap();
+    let _ = ctx.run(RawInput::default(), |ctx| assert!(!setup.blocked(ctx)));
 }

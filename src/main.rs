@@ -670,6 +670,8 @@ impl eframe::App for Player {
     }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         #[cfg(windows)]
+        if self.setup.blocked(ctx) { return; }
+        #[cfg(windows)]
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         #[cfg(windows)]
         if let Ok(handle) = frame.window_handle() {
@@ -1170,6 +1172,7 @@ self.downloader.poll();
         }
         self.video_panel(ctx);
         self.customize(ctx);
+        #[cfg(target_os="linux")]
         self.setup.show(ctx);
         let sidebar_size = self.settings.data["layout"]["sidebar"]
             .as_f64()
@@ -1989,7 +1992,7 @@ let _=std::fs::create_dir_all(theme::root().join("config"));
             },
             ..Default::default()
         },
-        Box::new(|_| {
+        Box::new(|cc| {
             Ok(Box::new({
                 let mut p = Player::default();
                 let prefs = &theme.data["reproductor"];
@@ -2006,6 +2009,8 @@ let _=std::fs::create_dir_all(theme::root().join("config"));
                 p.theme = theme;
                 p.settings = settings;
                 p.restore_preferences();
+                #[cfg(windows)]
+                p.setup.run(&cc.egui_ctx);
 #[cfg(all(windows,feature="distribution"))]
 p.updates.start(&p.settings.data);
                 p.restore_account = true;

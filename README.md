@@ -224,7 +224,7 @@ Choose from nine presets. Click any preview to see it at full size. Fjord, Fruti
 
 Download **888Player.exe** or extract the Windows x64 ZIP to a writable folder and run the executable. Both downloads contain the same player. Rust is only needed to build from source.
 
-When **Playback tools** appears, review the missing components and choose **Install missing tools**. Setup needs internet access and uses WinGet and pip. Windows may ask for permission. Reopen this check under **Customize → General → Playback tools**.
+On startup, 888Player checks the required tools and automatically installs missing components via WinGet and pip, accepting package and source agreements. Setup requires internet access for downloads and Windows may ask for permission. After installation the player verifies the tools and restarts. Recheck under **Customize → General → Playback tools**.
 
 <details>
 <summary>Runtime dependencies and troubleshooting</summary>
@@ -232,7 +232,7 @@ When **Playback tools** appears, review the missing components and choose **Inst
 - FFmpeg and ffprobe handle audio, video, downloads and media inspection.
 - yt-dlp and Deno resolve YouTube streams. Python 3.11+ with the yt-dlp module supports streams requiring authentication.
 - WebView2 handles integrated sign-in. Windows supplies curl.exe.
-- If WinGet is missing, install [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1). Restart 888Player and select **Check again** after a manual install.
+- If WinGet is missing, install [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1) and select **Retry**.
 
 </details>
 

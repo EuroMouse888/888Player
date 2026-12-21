@@ -35,12 +35,18 @@ jobs:
       - name: Run tests
         run: cargo test --locked --features distribution -- --test-threads=1
       - name: Build release
-        run: cargo build --locked --release --features distribution
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --target x86_64-pc-windows-msvc --locked --release --features distribution
       - name: Package portable release
         shell: pwsh
         run: |
+          $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$dumpbin) { throw "Cannot inspect Windows imports" }
+          $imports = & $dumpbin.FullName /dependents target/x86_64-pc-windows-msvc/release/888Player.exe
+          if ($LASTEXITCODE -ne 0 -or $imports -match 'WebView2Loader\.dll|VCRUNTIME140.*\.dll|MSVCP140.*\.dll') { throw "Standalone executable requires an external loader or CRT" }
           New-Item -ItemType Directory -Path portable | Out-Null
-          Copy-Item target/release/888Player.exe portable/888Player.exe
+          Copy-Item target/x86_64-pc-windows-msvc/release/888Player.exe portable/888Player.exe
           Copy-Item LICENSE portable/
           Copy-Item docs/INSTALL.md portable/README.md
           Compress-Archive -LiteralPath portable/888Player.exe,portable/LICENSE,portable/README.md -DestinationPath "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
