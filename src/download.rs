@@ -243,7 +243,7 @@ impl Downloader {
         }
         if self.busy {
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::tr("Cancel")).clicked() {
                     self.task = None;
                     self.busy = false;
                     self.status = "Cancelled".into();

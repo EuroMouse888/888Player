@@ -175,36 +175,36 @@ impl Updater {
             .as_str()
             .unwrap_or(REPO)
             .to_owned();
-        ui.strong("Automatic updates");
-        ui.label("888Player checks GitHub releases shortly after launch and every six hours.");
-        if ui.checkbox(&mut enabled, "Check for updates on startup and every six hours").clicked() {
+        ui.strong(crate::tr("Automatic updates"));
+        ui.label(tr("888Player checks GitHub releases shortly after launch and every six hours."));
+        if ui.checkbox(&mut enabled, crate::tr("Check for updates on startup and every six hours")).clicked() {
             settings.data["updates"]["enabled"] = enabled.into();
             settings.changed = Some(Instant::now());
             self.enabled = enabled;
         }
-        if ui.checkbox(&mut auto, "Download and install on exit updates automatically").clicked() {
+        if ui.checkbox(&mut auto, crate::tr("Download and install on exit updates automatically")).clicked() {
             settings.data["updates"]["auto"] = auto.into();
             settings.changed = Some(Instant::now());
             self.auto = auto;
             self.last = None;
         }
         ui.horizontal(|ui| {
-            ui.label("Repository");
+            ui.label(crate::tr("Repository"));
             if ui.text_edit_singleline(&mut repo).changed() {
                 settings.data["updates"]["repo"] = repo.clone().into();
                 settings.changed = Some(Instant::now());
                 self.repo = repo;
             }
         });
-        ui.label(RichText::new(format!("Current version: {VERSION}")).weak());
+            ui.label(RichText::new(format!("{}: {VERSION}", tr("Current version"))).weak());
         if !self.status.is_empty() {
-            ui.label(&self.status);
+            ui.label(tr(&self.status));
         }
         ui.horizontal(|ui| {
-            if ui.button("Check now").clicked() {
+            if ui.button(crate::tr("Check now")).clicked() {
                 self.check()
             }
-            if self.found.is_some() && ui.button("Download and install on exit").clicked() {
+            if self.found.is_some() && ui.button(crate::tr("Download and install on exit")).clicked() {
                 self.install()
             }
         });

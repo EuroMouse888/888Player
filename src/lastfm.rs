@@ -364,18 +364,18 @@ impl LastFm {
         let mut open = self.open;
         desktop::dialog(ctx, "Last.fm scrobbling", &mut open, [485., 370.], |ui| {
             ui.label(format!(
-                "{}  ·  {} queued",
-                self.state["username"].as_str().unwrap_or("Not linked"),
-                self.pending.len()
+                "{}  ·  {} {}",
+                self.state["username"].as_str().unwrap_or(tr("Not linked")),
+                self.pending.len(), tr("queued")
             ));
-            ui.label(&self.status);
+            ui.label(tr(&self.status));
             #[cfg(all(windows,feature="distribution"))]
-            if ui.button("Open Last.fm · web sign-in").on_hover_text("Use Last.fm without API keys. Separate from scrobbling.").clicked(){
+            if ui.button(crate::tr("Open Last.fm · web sign-in")).on_hover_text(crate::tr("Use Last.fm without API keys. Separate from scrobbling.")).clicked(){
                 if let Err(e)=std::env::current_exe().and_then(|exe|Command::new(exe).arg("--lastfm-web").spawn()){self.status=e.to_string();}
             }
             ui.horizontal(|ui| {
                 self.load_cache_button(ui);
-                if ui.button("Export cache").clicked() {
+                if ui.button(crate::tr("Export cache")).clicked() {
                     self.cache_status = if self.local_meta() && !self.fm_meta() {
                         chooser::save_json(&self.history.cache)
                     } else {
@@ -385,7 +385,7 @@ impl LastFm {
                     }
                 }
             });
-            ui.label(&self.cache_status);
+            ui.label(tr(&self.cache_status));
             if self.read_only {
                 return;
             }
@@ -396,7 +396,7 @@ impl LastFm {
             if self.linked() {
                 let mut enabled = self.active();
                 if ui
-                    .checkbox(&mut enabled, "Scrobble plays to Last.fm")
+                    .checkbox(&mut enabled, crate::tr("Scrobble plays to Last.fm"))
                     .changed()
                 {
                     self.state["scrobble_enabled"] = json!(enabled);
@@ -406,14 +406,14 @@ impl LastFm {
                 if ui
                     .add_enabled(
                         enabled && !self.pending.is_empty(),
-                        Button::new("Send queued now"),
+                        Button::new(crate::tr("Send queued now")),
                     )
                     .clicked()
                 {
                     self.flush = true
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Unlink").clicked() {
+                    if ui.button(crate::tr("Unlink")).clicked() {
                         self.state["session_key"] = Value::Null;
                         self.state["username"] = Value::Null;
                         self.now = None;
@@ -426,7 +426,7 @@ impl LastFm {
             }
             if theme::root().join("config/lastfm.json").is_file()
                 && ui
-                    .button("Use existing 888Player Last.fm settings")
+                    .button(crate::tr("Use existing 888Player Last.fm settings"))
                     .clicked()
             {
                 let v: Value = serde_json::from_slice(
@@ -444,19 +444,19 @@ impl LastFm {
                     self.status = "Could not read settings".into()
                 }
             }
-            ui.hyperlink_to("Sign in on Last.fm","https://www.last.fm/login");
-            ui.weak("Website sign-in opens Last.fm. Scrobbling requires authorization for 888Player.");
+            ui.hyperlink_to(tr("Sign in on Last.fm"),"https://www.last.fm/login");
+            ui.weak(crate::tr("Website sign-in opens Last.fm. Scrobbling requires authorization for 888Player."));
             if self.state["api_secret"].as_str().is_none_or(str::is_empty) {
             ui.hyperlink_to(
-                "Create Last.fm API account",
+                tr("Create Last.fm API account"),
                 "https://www.last.fm/api/account/create",
             );
-            ui.label("API key");
+            ui.label(crate::tr("API key"));
             ui.add(TextEdit::singleline(&mut self.key).password(true));
-            ui.label("Secret");
+            ui.label(crate::tr("Secret"));
             ui.add(TextEdit::singleline(&mut self.secret).password(true));
             } else {
-                ui.collapsing("Application credentials",|ui|{
+                ui.collapsing(crate::tr("Application credentials"),|ui|{
                     ui.add(TextEdit::singleline(&mut self.key).password(true));
                     ui.add(TextEdit::singleline(&mut self.secret).password(true));
                 });
@@ -464,7 +464,7 @@ impl LastFm {
             if ui
                 .add_enabled(
                     !self.key.is_empty() && !self.secret.is_empty(),
-                    Button::new("1) Connect (opens browser)"),
+                    Button::new(tr("1) Connect (opens browser)")),
                 )
                 .clicked()
             {
@@ -475,7 +475,7 @@ impl LastFm {
                 self.request("auth.getToken", Value::Null)
             }
             if ui
-                .add_enabled(!self.token.is_empty(), Button::new("2) I allowed it"))
+                .add_enabled(!self.token.is_empty(), Button::new(tr("2) I allowed it")))
                 .clicked()
             {
                 self.request("auth.getSession", json!({"token":self.token}))
@@ -523,7 +523,7 @@ impl LastFm {
         self.state["username"].as_str().unwrap_or("local")
     }
     pub fn load_cache_button(&mut self, ui: &mut Ui) {
-        if ui.add_enabled(self.metadata(), Button::new("Load cache"))
+        if ui.add_enabled(self.metadata(), Button::new(crate::tr("Load cache")))
             .on_disabled_hover_text("Enable local or Last.fm metadata saving first")
             .clicked()
         {
@@ -539,7 +539,7 @@ impl LastFm {
     pub fn cache_settings(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             self.load_cache_button(ui);
-            ui.label(&self.cache_status);
+            ui.label(tr(&self.cache_status));
         });
     }
 
@@ -609,16 +609,16 @@ impl LastFm {
         };
     }
     pub fn edit(&mut self, ui: &mut Ui, t: &mut Track, album: &mut String) -> bool {
-        ui.label("Track");
+        ui.label(crate::tr("Track"));
         ui.text_edit_singleline(&mut t.title);
-        ui.label("Artist");
+        ui.label(crate::tr("Artist"));
         ui.text_edit_singleline(&mut t.artist);
-        ui.label("Album");
+        ui.label(crate::tr("Album"));
         ui.text_edit_singleline(album);
         if ui
             .add_enabled(
                 self.metadata() && !t.title.trim().is_empty(),
-                Button::new("Save metadata"),
+                Button::new(crate::tr("Save metadata")),
             )
             .clicked()
         {
@@ -626,7 +626,7 @@ impl LastFm {
             self.store_cache();
             return self.cache_status == "Song cache saved";
         }
-        ui.label(&self.cache_status);
+        ui.label(tr(&self.cache_status));
         false
     }
     pub fn album(&self, t: &Track) -> String {
@@ -643,7 +643,7 @@ impl LastFm {
     }
     pub fn title(&self, t: &Track) -> String {
         if let Some(n) = self.display_count(t) {
-            format!("{}   -   {n} plays", t.title)
+            format!("{}   -   {n} {}", t.title, tr("plays"))
         } else {
             t.title.clone()
         }

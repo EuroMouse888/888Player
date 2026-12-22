@@ -18,6 +18,12 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.0.8
+
+- Choose **Español** or **English** in **Customize → General → Interface language**. The change applies immediately and is saved on this PC.
+- Faster playback for uncached songs. The player starts with a small audio packet and fills its buffer while playing. When a direct stream fails, it can reuse an audio-only HLS stream from the same lookup.
+- With preloading enabled, hovering over a cover on Home or Explore can prepare the song before you click.
+
 ## New in 1.0.7
 
 - Click a song cover or press Play once. If a direct stream fails, the player tries another format when available and can stream through yt-dlp automatically.

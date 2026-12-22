@@ -29,7 +29,7 @@ pub struct Editor {
     stickers: bool,
 }
 fn label(k: &str) -> &str {
-    match k {
+    tr(match k {
         "modo" => "Mode",
         "color" => "Color",
         "color2" => "Second color",
@@ -149,7 +149,7 @@ fn label(k: &str) -> &str {
         "font_search" => "Search",
         "font_menu" => "Menu",
         _ => k,
-    }
+    })
 }
 fn edit(ui: &mut Ui, k: &str, v: &mut Value) {
     if k=="vista_playlists" {return}
@@ -212,13 +212,13 @@ fn edit(ui: &mut Ui, k: &str, v: &mut Value) {
                         } else {
                             format!("Sticker {}", i + 1)
                         });
-                        if ui.small_button("Up").clicked() {
+                        if ui.small_button(crate::tr("Up")).clicked() {
                             action = Some((i, -1i32))
                         }
-                        if ui.small_button("Down").clicked() {
+                        if ui.small_button(crate::tr("Down")).clicked() {
                             action = Some((i, 1))
                         }
-                        if k == "stickers" && ui.small_button("Remove").clicked() {
+                        if k == "stickers" && ui.small_button(crate::tr("Remove")).clicked() {
                             action = Some((i, 0))
                         }
                     });
@@ -237,7 +237,7 @@ fn edit(ui: &mut Ui, k: &str, v: &mut Value) {
                     items.swap(i, j)
                 }
             }
-            if k == "stickers" && ui.button("Add sticker...").clicked() {
+            if k == "stickers" && ui.button(crate::tr("Add sticker...")).clicked() {
                 let mut path = String::new();
                 chooser::choose_asset(&mut path);
                 if !path.is_empty() {
@@ -324,7 +324,7 @@ fn edit(ui: &mut Ui, k: &str, v: &mut Value) {
                         color_picker(ui, s);
                     }
                     ui.add(TextEdit::singleline(s).desired_width(if color { 96. } else { 210. }));
-                    if k.ends_with("path") && ui.button("Browse...").clicked() {
+                    if k.ends_with("path") && ui.button(crate::tr("Browse...")).clicked() {
                         chooser::choose_asset(s)
                     }
                 }
@@ -355,7 +355,7 @@ fn theme_import_keeps_video_and_window_geometry() {
     assert_eq!(draft["video_panel"]["bar_color"], "#FF0000");
 }
 fn option(s: &str) -> &str {
-    match s {
+    tr(match s {
         "heredar" => "Inherit",
         "color" => "Solid color",
         "degradado" => "Gradient",
@@ -366,7 +366,7 @@ fn option(s: &str) -> &str {
         "oscuro" => "Dark",
         "claro" => "Light",
         _ => s,
-    }
+    })
 }
 impl Player {
     pub fn customize(&mut self, ctx: &Context) {
@@ -387,17 +387,17 @@ impl Player {
         desktop::dialog(ctx, "Customize", &mut open, [760., 620.], |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (i, (title, _)) in TABS.iter().enumerate() {
-                    ui.selectable_value(&mut self.editor.tab, i, *title);
+                    ui.selectable_value(&mut self.editor.tab, i, tr(title));
                 }
             });
             ui.separator();
             #[cfg(all(windows,feature="distribution"))]
             if TABS[self.editor.tab].0=="Updates"{self.updates.ui(ui,&mut self.settings);return}
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Apply and save").clicked() {
+                if ui.button(crate::tr("Apply and save")).clicked() {
                     apply = true
                 }
-                if ui.button("Reset to theme defaults").clicked() {
+                if ui.button(crate::tr("Reset to theme defaults")).clicked() {
                     self.editor.confirm = true
                 }
                 ui.label(theme_picker::display(&self.theme.name));
@@ -405,12 +405,12 @@ impl Player {
             ui.separator();
             if self.editor.confirm {
                 ui.horizontal(|ui| {
-                    ui.label("Discard saved theme changes?");
-                    if ui.button("Confirm reset").clicked() {
+                    ui.label(crate::tr("Discard saved theme changes?"));
+                    if ui.button(crate::tr("Confirm reset")).clicked() {
                         reset = true;
                         self.editor.confirm = false
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::tr("Cancel")).clicked() {
                         self.editor.confirm = false
                     }
                 });
@@ -425,9 +425,9 @@ impl Player {
                 .id_salt(title)
                 .max_height((ctx.screen_rect().height() - 230.).max(200.))
                 .show(ui, |ui| {
-                    ui.heading(title);
+                    ui.heading(tr(title));
 if title=="Buttons"{
-if ui.button("Choose custom button image...").clicked(){
+if ui.button(crate::tr("Choose custom button image...")).clicked(){
 let mut path=String::new();chooser::choose_asset(&mut path);
 if !path.is_empty(){match ::image::open(&path){
 Ok(_)=>{let b=&mut self.editor.draft["botones"];b["forma_custom_path"]=json!(path);b["forma"]=json!("custom");b["usar_formas"]=json!(true);b["text_only"]=json!(false);self.editor.message.clear()},
@@ -435,21 +435,21 @@ Err(e)=>self.editor.message=format!("Cannot read image: {e}")
 }}}
 if self.editor.message.starts_with("Cannot read image"){ui.colored_label(Color32::LIGHT_RED,&self.editor.message);}
 }
-                    if title == "Background"{ui.label("Insets crop the available area by a percentage of the window. Media stretches to fill the rest.");}
+                    if title == "Background"{ui.label(crate::tr("Insets crop the available area by a percentage of the window. Media stretches to fill the rest."));}
 if title == "Themes" {
 ui.horizontal_wrapped(|ui|{
-ui.add(TextEdit::singleline(&mut self.editor.name).hint_text("New theme name").desired_width(140.));
-if ui.button("New theme").clicked(){
+ui.add(TextEdit::singleline(&mut self.editor.name).hint_text(crate::tr("New theme name")).desired_width(140.));
+if ui.button(crate::tr("New theme")).clicked(){
 let n=self.editor.name.trim();
 if theme_picker::default_alias(n){self.editor.message="That name is reserved for Obsidan".into()}else if n.is_empty()||!n.chars().all(|c|c.is_alphanumeric()||"-_ ".contains(c)){self.editor.message="Enter a name using letters, numbers, spaces or - _".into()}else{
 let v=portable(&self.editor.draft,&theme::root().join("themes").join(&self.theme.name));
 match theme_picker::create(n,&v,&mut self.settings){Ok(())=>{switch=Some(n.into());self.editor.message.clear()},Err(e)=>self.editor.message=e}
 }}
-if ui.button("Load theme").clicked(){match chooser::load_json(){
+if ui.button(crate::tr("Load theme")).clicked(){match chooser::load_json(){
 Ok(Some((p,v))) if v["fondo"].is_object()&&v["botones"].is_object()&&["lista","texto","ventana","fondos_paneles","fondos_secciones","video_panel"].iter().all(|k|v[*k].is_null()||v[*k].is_object())=>{
 let incoming=portable(&v,p.parent().unwrap());import_visuals(&mut self.editor.draft,&incoming);self.editor.message="Loaded draft. Apply to current theme or create a new theme.".into()},
 Ok(Some(_))=>self.editor.message="Invalid theme".into(),Err(e)=>self.editor.message=e,_=>()}}
-if ui.button("Export theme").clicked(){self.editor.message=chooser::save_json(&portable(&self.editor.draft,&theme::root().join("themes").join(&self.theme.name)))}
+if ui.button(crate::tr("Export theme")).clicked(){self.editor.message=chooser::save_json(&portable(&self.editor.draft,&theme::root().join("themes").join(&self.theme.name)))}
 });ui.label(&self.editor.message);
                         ui.separator();
                         ui.strong("888 Collection");
@@ -461,7 +461,7 @@ if ui.button("Export theme").clicked(){self.editor.message=chooser::save_json(&p
                         }
                     }
 if title=="Lists"{
-ui.strong("Back / Add all to queue / Refresh");
+ui.strong(crate::tr("Back / Add all to queue / Refresh"));
 let cfg=&mut self.editor.draft["lista"];
 for(key,label,lo,hi)in [("playlist_button_size","Text and track count",7,52),("playlist_button_height","Button height",12,180),("playlist_button_padding","Side padding",0,100)]{
 let mut n=cfg[key].as_i64().unwrap_or(14);
@@ -470,16 +470,16 @@ if ui.add(Slider::new(&mut n,lo..=hi).text(label)).changed(){cfg[key]=json!(n)}
 ui.separator();
 }
 if title=="Video"{
-ui.label("Video size and position are shared across all themes.");
+ui.label(crate::tr("Video size and position are shared across all themes."));
 let data=&mut self.editor.draft["video_panel"];
 if !data.is_object(){*data=json!({})}
 for(k,v)in [("visible",json!(false)),("fps",json!(60)),("bar_color",json!("#ee1199")),("title_color",json!("#000000")),("background",json!("#000000"))]{if data[k].is_null(){data[k]=v}}
-ui.label("Resolution");
+ui.label(crate::tr("Resolution"));
 ui.horizontal_wrapped(|ui|{for h in [144,240,360,480,720,1080,1440,2160]{if ui.selectable_label(data["res_h"]==h,format!("{h}p")).clicked(){data["res_h"]=json!(h);data["res_w"]=json!(((h*16/9)+1)& !1)}}});
-if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);data["dy"]=json!(80);data["visible"]=json!(true)}
+if ui.button(crate::tr("Bring video back to main window")).clicked(){data["dx"]=json!(50);data["dy"]=json!(80);data["visible"]=json!(true)}
 }
                     if title == "Stickers" {
-                        ui.checkbox(&mut self.editor.stickers, "Show stickers");
+                        ui.checkbox(&mut self.editor.stickers, crate::tr("Show stickers"));
                     }
                     for key in keys {
                         if keys.len() > 1 {
@@ -542,13 +542,14 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
 
     /// General application settings: download folder, font size, updater, etc.
     fn general_tab(ui: &mut Ui, settings: &mut settings::Settings, fm:&mut lastfm::LastFm, theme: &theme::Theme, _ctx: &Context) {
-        ui.heading("General settings");
+        ui.heading(crate::tr("General settings"));
+        language::selector(ui, settings);
         fm.cache_settings(ui);
 
         ui.separator();
-        ui.strong("Privacy");
+        ui.strong(crate::tr("Privacy"));
         let mut hidden=settings.data["hide_account_name"]==true;
-        if ui.checkbox(&mut hidden,"Hide account name on main screen").changed() {
+        if ui.checkbox(&mut hidden,crate::tr("Hide account name on main screen")).changed() {
             settings.data["hide_account_name"]=hidden.into();
             settings.changed=Some(Instant::now());
         }
@@ -556,17 +557,17 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
         #[cfg(windows)]
         let mut system=settings.data["windows_media"]==true;
         #[cfg(windows)]
-        if ui.checkbox(&mut system,"Windows media controls and Now Playing").changed(){
+        if ui.checkbox(&mut system,crate::tr("Windows media controls and Now Playing")).changed(){
             settings.data["windows_media"]=system.into();settings.changed=Some(Instant::now());
         }
         ui.separator();
-        ui.strong("Playback");
+        ui.strong(crate::tr("Playback"));
         let mut fade=settings.data["crossfade"]==true;
         let mut seconds=settings.data["fade_seconds"].as_f64().unwrap_or(5.);
         let mut preload=settings.data["preload"]!=false;
-        let mut changed=ui.checkbox(&mut preload,"Preload previous and next tracks").changed();
-        changed|=ui.checkbox(&mut fade,"Crossfade audio").changed();
-        changed|=ui.add(Slider::new(&mut seconds,1.0..=15.0).step_by(0.5).suffix(" s").text("Crossfade duration")).changed();
+        let mut changed=ui.checkbox(&mut preload,crate::tr("Preload previous and next tracks")).changed();
+        changed|=ui.checkbox(&mut fade,crate::tr("Crossfade audio")).changed();
+        changed|=ui.add(Slider::new(&mut seconds,1.0..=15.0).step_by(0.5).suffix(" s").text(crate::tr("Crossfade duration"))).changed();
         if changed{
             settings.data["crossfade"]=fade.into();settings.data["fade_seconds"]=seconds.into();settings.data["preload"]=preload.into();
             settings.changed=Some(Instant::now());
@@ -575,13 +576,13 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
         fm.history_ui(ui);
         // Download folder
         ui.separator();
-        ui.strong("Downloads");
+        ui.strong(crate::tr("Downloads"));
         let mut path = download::downloads_path();
         if path.is_empty() {
             path = download::Downloader::default_folder();
         }
         ui.horizontal(|ui| {
-            ui.label("Download folder:");
+            ui.label(crate::tr("Download folder:"));
             let mut p = path.clone();
             let changed = ui.text_edit_singleline(&mut p).changed();
             if changed || path.is_empty() {
@@ -590,7 +591,7 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
                 download::save_downloads(&v);
             }
         });
-        if ui.button("Choose folder...").clicked() {
+        if ui.button(crate::tr("Choose folder...")).clicked() {
             if let Some(p) = chooser::choose_dir() {
                 let mut v = download::load_downloads();
                 v["path"] = json!(p.clone());
@@ -598,22 +599,22 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
             }
         }
         ui.label(
-            RichText::new("Requires yt-dlp.exe and ffmpeg.exe in PATH.")
+            RichText::new(crate::tr("Requires yt-dlp.exe and ffmpeg.exe in PATH."))
                 .weak()
                 .size(11.),
         );
 
         // Settings font size
         ui.separator();
-        ui.strong("Interface");
+        ui.strong(crate::tr("Interface"));
         let mut size = settings.data["settings_font_size"]
             .as_u64()
             .unwrap_or(14)
             .clamp(10, 32);
         ui.horizontal(|ui| {
-            ui.label("Settings text size");
+            ui.label(crate::tr("Settings text size"));
             let changed = ui.add(Slider::new(&mut size, 10..=32).suffix(" pt")).changed();
-            let reset_size = ui.button("Default").clicked();
+            let reset_size = ui.button(crate::tr("Default")).clicked();
             if changed || reset_size {
                 settings.data["settings_font_size"] = json!(if reset_size { 14 } else { size });
                 settings.changed = Some(Instant::now());

@@ -64,7 +64,7 @@ impl Stats {
         ui.horizontal(|ui|{
             ui.strong("YouTube");
             if self.pending.is_some() {ui.spinner();}
-            else if ui.small_button("Refresh").clicked() {self.start(id,ui.ctx().clone());}
+            else if ui.small_button(crate::tr("Refresh")).clicked() {self.start(id,ui.ctx().clone());}
         });
         if !self.error.is_empty() {ui.label(&self.error);}
         let number=|key:&str|self.data[key].as_u64().map(count).unwrap_or_else(||"—".into());
@@ -75,15 +75,15 @@ impl Stats {
                 ("Uploaded",date(self.data["upload_date"].as_str().unwrap_or(""))),
                 ("Views",number("view_count")),("Likes",number("like_count")),
                 ("Comments",number("comment_count"))] {
-                ui.label(key);ui.label(value);ui.end_row();
+                ui.label(crate::tr(key));ui.label(value);ui.end_row();
             }
             if self.data["dislike_count"].is_u64() {
-                ui.label("Dislikes");ui.label(number("dislike_count"));
+                ui.label(crate::tr("Dislikes"));ui.label(number("dislike_count"));
             } else {
-                ui.label("Dislikes (estimated)");
+                ui.label(crate::tr("Dislikes (estimated)"));
                 if let Some(label)=&self.estimate {ui.label(label);}
                 else if self.votes.is_some() {ui.spinner();}
-                else if ui.small_button("Check Return YouTube Dislike").on_hover_text("Sends this video ID to returnyoutubedislikeapi.com for an unofficial estimate").clicked() {
+                else if ui.small_button(crate::tr("Check Return YouTube Dislike")).on_hover_text(crate::tr("Sends this video ID to returnyoutubedislikeapi.com for an unofficial estimate")).clicked() {
                     let (tx,rx)=channel();
                     self.votes=Some(rx);
                     let endpoint=format!("https://returnyoutubedislikeapi.com/votes?videoId={id}");

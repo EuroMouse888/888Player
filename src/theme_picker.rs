@@ -118,10 +118,10 @@ pub fn selector(
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if confirm.as_ref() == Some(name) {
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::tr("Cancel")).clicked() {
                             *confirm = None;
                         }
-                        if ui.button("Confirm delete").clicked() {
+                        if ui.button(crate::tr("Confirm delete")).clicked() {
                             settings.data["deleted_themes"][name] = true.into();
                             settings.changed = Some(Instant::now());
                             if display(current) == display(name) {
@@ -133,7 +133,7 @@ pub fn selector(
                             *confirm = None;
                         }
                     } else if ui
-                        .add_enabled(active.len() > 1, Button::new("Delete").small())
+                        .add_enabled(active.len() > 1, Button::new(crate::tr("Delete")).small())
                         .clicked()
                     {
                         *confirm = Some(name.clone());

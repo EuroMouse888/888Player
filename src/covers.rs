@@ -11,7 +11,7 @@ impl Covers {
     pub fn get(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
         self.pending.retain(|(key, rx)| match rx.try_recv() {
             Ok(img) => {
-                while self.cache.len() >= 96 {
+                while self.cache.len() >= 64 {
                     let Some(old) = self.recent.pop_front() else { break };
                     self.cache.remove(&old);
                 }
@@ -26,7 +26,7 @@ impl Covers {
             _ => false,
         });
         if let Some(t) = self.cache.get(url) {
-            if let Some(i)=self.recent.iter().position(|k|k==url) {
+            if let Some(i)=self.recent.iter().rposition(|k|k==url).filter(|i|i+1<self.recent.len()) {
                 if let Some(k)=self.recent.remove(i) { self.recent.push_back(k); }
             }
             return t.as_ref().map(TextureHandle::id);

@@ -279,19 +279,19 @@ impl Setup {
                 ui.add_space(12.);
                 if let Some(State::Failed(error)) = &self.state {
                     ui.colored_label(Color32::LIGHT_RED, error);
-                    ui.hyperlink_to("Get App Installer (WinGet)", "https://apps.microsoft.com/detail/9nblggh4nns1");
-                    if ui.button("Retry").clicked() { self.run(ctx); }
+                    ui.hyperlink_to(tr("Get App Installer (WinGet)"), "https://apps.microsoft.com/detail/9nblggh4nns1");
+                    if ui.button(crate::tr("Retry")).clicked() { self.run(ctx); }
                 } else {
                     ui.spinner();
                     match &self.state {
-                        Some(State::Installing(name)) => ui.label(format!("Installing {name}…")),
-                        Some(State::Verifying) => ui.label("Verifying installation…"),
-                        Some(State::Restart) => ui.label("Restarting 888Player…"),
-                        _ => ui.label("Checking playback tools…"),
+                        Some(State::Installing(name)) => ui.label(format!("{} {name}…",tr("Installing"))),
+                        Some(State::Verifying) => ui.label(crate::tr("Verifying installation…")),
+                        Some(State::Restart) => ui.label(crate::tr("Restarting 888Player…")),
+                        _ => ui.label(crate::tr("Checking playback tools…")),
                     };
-                    ui.weak("Missing tools install automatically via WinGet and PyPI. Windows may request permission.");
+                    ui.weak(crate::tr("Missing tools install automatically via WinGet and PyPI. Windows may request permission."));
                 }
-                if ui.button("Exit").clicked() {
+                if ui.button(crate::tr("Exit")).clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             });
@@ -309,7 +309,7 @@ impl Setup {
         true
     }
     pub fn button(&mut self, ui: &mut Ui) {
-        if ui.button("Playback tools").clicked() {
+        if ui.button(crate::tr("Playback tools")).clicked() {
             self.run(ui.ctx());
         }
     }

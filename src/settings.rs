@@ -328,6 +328,7 @@ fn encrypted_restart() {
     p.account.json = true;
     p.persist(true);
     p.settings.data["settings_font_size"] = json!(22);
+    p.settings.data["language"] = json!("es");
     p.settings.data["art_background"] = json!(true);
     p.settings.data["artwork_by_theme"]["test"]["art_color"] = json!("#785240");
     p.settings.data["artwork_by_theme"]["test"]["art_opacity"] = json!(0.39);
@@ -343,6 +344,7 @@ fn encrypted_restart() {
     restored.settings = Settings::load(path.clone());
     restored.restore_preferences();
     assert_eq!(restored.settings.data["settings_font_size"], 22);
+    assert_eq!(restored.settings.data["language"], "es");
     assert_eq!(restored.settings.data["art_background"], true);
     assert_eq!(restored.settings.data["artwork_by_theme"]["test"]["art_color"], "#785240");
     assert_eq!(restored.settings.data["artwork_by_theme"]["test"]["art_opacity"], 0.39);

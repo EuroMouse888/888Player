@@ -11,7 +11,7 @@ pub fn dialog(
     }
     let id = ViewportId::from_hash_of(("dialog", title));
     let builder = ViewportBuilder::default()
-        .with_title(title)
+        .with_title(tr(title))
         .with_inner_size(size)
         .with_min_inner_size([300., 140.]);
     let font_size = ctx
@@ -36,7 +36,8 @@ pub fn dialog(
     ctx.show_viewport_immediate(id, builder, |child, class| {
         let Some(render) = draw.take() else { return };
         if class == ViewportClass::Embedded {
-            Window::new(title)
+            Window::new(tr(title))
+                .id(Id::new(("dialog", title)))
                 .open(open)
                 .default_size(size)
                 .vscroll(true)
@@ -179,6 +180,9 @@ fn native_windows() {
                     self.phase += 1;
                 } else if self.phase == 5 && self.player.index == 2 && self.player.pos() > 1.
                     && self.click == 3 && self.clicked.is_none() {
+                    if std::env::var_os("PLAYER888_TEST_GPU").is_some() {
+                        assert!(gpu::both_rendered(), "Expected both GPU planes");
+                    }
                     self.count.fetch_max(n, Ordering::Relaxed);
                 }
             }
@@ -232,6 +236,9 @@ fn native_windows() {
             p.volume = 0.;
             p.settings.data["windows_media"] = true.into();
             p.theme = theme::Theme::active();
+            if std::env::var_os("PLAYER888_TEST_GPU").is_some() {
+                p.theme.movie_path=Some(name.clone().into());
+            }
             p.theme.data["video_panel"]["visible"] = true.into();
             p.queue.push(Track {
                 title: "Local test".into(),

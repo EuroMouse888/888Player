@@ -306,48 +306,48 @@ impl Player {
         let mut open = self.account.open;
         desktop::dialog(ctx, "Google account", &mut open, [535., 660.], |ui| {
             if self.account.task.is_none() {
-                if ui.checkbox(&mut self.account.save_login, "Remember new sign-ins on this PC").changed() && self.account.save_login {
+                if ui.checkbox(&mut self.account.save_login, crate::tr("Remember new sign-ins on this PC")).changed() && self.account.save_login {
                     self.account.auto = true;
                 }
             }
             if self.account.name.is_empty() && self.account.task.is_none() {
                 if ui
-                    .button(RichText::new("Sign in with Google").strong().size(18.))
+                    .button(RichText::new(crate::tr("Sign in with Google")).strong().size(18.))
                     .clicked()
                 {
                     self.account.connect("signin", ctx)
                 }
                 ui.label(
-                    RichText::new("A Google sign-in window opens. Log in and it closes by itself once connected.")
+                    RichText::new(crate::tr("A Google sign-in window opens. Log in and it closes by itself once connected."))
                         .weak()
                         .size(12.),
                 );
                 ui.separator();
             }
             if !self.account.message.is_empty() {
-                ui.colored_label(Color32::LIGHT_RED, &self.account.message);
+                ui.colored_label(Color32::LIGHT_RED, tr(&self.account.message));
             }
             if self.account.task.is_some() {
                 ui.spinner();
                 if let Some((code, url)) = &self.account.code {
-                    ui.label("Enter this code on Google's verification page.");
+                    ui.label(crate::tr("Enter this code on Google's verification page."));
                     ui.heading(code);
                     ui.label(url);
                     ui.horizontal(|ui| {
-                        if ui.button("Copy code").clicked() {
+                        if ui.button(crate::tr("Copy code")).clicked() {
                             ctx.copy_text(code.clone())
                         }
-                        if ui.button("Open browser").clicked() {
+                        if ui.button(crate::tr("Open browser")).clicked() {
                             if let Err(e) = google::launch(ctx, self.account.browser, url.clone()) {
                                 self.account.message = e
                             }
                         }
                     });
-                    ui.label("Waiting for approval. Verification is automatic.");
+                    ui.label(crate::tr("Waiting for approval. Verification is automatic."));
                 } else {
-                    ui.label("Connecting to Google...");
+                    ui.label(crate::tr("Connecting to Google..."));
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::tr("Cancel")).clicked() {
                     self.account.cancel = None;
                     self.account.task = None;
                     self.account.code = None
@@ -355,36 +355,36 @@ impl Player {
                 return;
             }
             if self.pending_change.is_some() {
-                ui.label("Finishing your library update...");
+                ui.label(crate::tr("Finishing your library update..."));
                 return;
             }
             if !self.account.name.is_empty() {
                 ui.heading(&self.account.name);
                 ui.horizontal(|ui| {
-                    if ui.button("Refresh playlists").clicked() {
+                    if ui.button(crate::tr("Refresh playlists")).clicked() {
                         self.account.message.clear();
                         self.account.checking = true;
                         self.library.cache.clear();
                         self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
                         self.account.open = false
                     }
-                    if ui.button("Liked videos").clicked() {
+                    if ui.button(crate::tr("Liked videos")).clicked() {
                         self.browse("Liked".into(), "VLLM".into());
                         self.account.open = false
                     }
-                    if ui.button("Sign out").clicked() {
+                    if ui.button(crate::tr("Sign out")).clicked() {
                         self.clear_account();
                         self.account.active = None;
                         self.persist(true)
                     }
                 });
                 #[cfg(windows)]
-                if self.account.google.is_none() && ui.button("Sign in again with Google").clicked() {
+                if self.account.google.is_none() && ui.button(crate::tr("Sign in again with Google")).clicked() {
                     self.account.connect("signin", ctx);
                 }
             }
-            ui.heading("Saved on this PC");
-            ui.checkbox(&mut self.account.auto, "Reconnect last account on startup");
+            ui.heading(crate::tr("Saved on this PC"));
+            ui.checkbox(&mut self.account.auto, crate::tr("Reconnect last account on startup"));
             let mut forget = None;
             let mut pick = None;
             for (i, v) in self.account.saved.iter().enumerate() {
@@ -404,7 +404,7 @@ impl Player {
                         {
                             pick = Some(i)
                         }
-                        if ui.small_button("Forget").clicked() {
+                        if ui.small_button(crate::tr("Forget")).clicked() {
                             forget = Some(i)
                         }
                     })
@@ -425,29 +425,29 @@ impl Player {
                 self.account.connect("saved", ctx)
             }
             ui.hyperlink_to(
-                "Manage access at Google",
+                tr("Manage access at Google"),
                 "https://myaccount.google.com/connections",
             );
             ui.separator();
             ui.heading("YouTube Music");
             if theme::root().join("config/oauth.json").is_file()
-                && ui.button("Import 888Player OAuth").clicked()
+                && ui.button(crate::tr("Import 888Player OAuth")).clicked()
             {
                 self.account.connect("python", ctx)
             }
             #[cfg(target_os="linux")]
-            { self.account.json = true; ui.label("Use a JSON file or the OAuth section below on Linux."); }
+            { self.account.json = true; ui.label(crate::tr("Use a JSON file or the OAuth section below on Linux.")); }
             #[cfg(windows)]
             ui.horizontal(|ui| {
-                ui.radio_value(&mut self.account.json, true, "JSON file");
-                ui.radio_value(&mut self.account.json, false, "Browser");
+                ui.radio_value(&mut self.account.json, true, tr("JSON file"));
+                ui.radio_value(&mut self.account.json, false, tr("Browser"));
             });
             if self.account.json {
-                if ui.button("Choose another cookies JSON...").clicked() {
+                if ui.button(crate::tr("Choose another cookies JSON...")).clicked() {
                     choose_json(&mut self.account.cookies)
                 }
                 ui.add(TextEdit::singleline(&mut self.account.cookies).desired_width(420.));
-                if ui.button("Reload cookies").clicked() {
+                if ui.button(crate::tr("Reload cookies")).clicked() {
                     self.account.connect("json", ctx)
                 }
             } else {
@@ -457,20 +457,20 @@ impl Player {
                     google::BROWSERS.len(),
                     |i| google::BROWSERS[i],
                 );
-                ui.label("Sign in to Google in a dedicated window. No OAuth setup needed.");
-                if ui.button("Sign in with Google").clicked() {
+                ui.label(crate::tr("Sign in to Google in a dedicated window. No OAuth setup needed."));
+                if ui.button(crate::tr("Sign in with Google")).clicked() {
                     self.account.connect("signin", ctx)
                 }
                 ui.label(
-                    RichText::new("A Google sign-in window will open. Log in to YouTube Music, then close that window to connect.")
+                    RichText::new(crate::tr("A Google sign-in window will open. Log in to YouTube Music, then close that window to connect."))
                         .weak()
                         .size(12.),
                 );
             }
             ui.separator();
-            ui.heading("Or paste your YouTube Music cookie");
+            ui.heading(crate::tr("Or paste your YouTube Music cookie"));
             ui.label(
-                RichText::new("No browser closing needed. In YouTube Music press F12, go to Network, reload, click any request and copy the Cookie header value.")
+                RichText::new(crate::tr("No browser closing needed. In YouTube Music press F12, go to Network, reload, click any request and copy the Cookie header value."))
                     .weak()
                     .size(12.),
             );
@@ -479,38 +479,38 @@ impl Player {
                     .desired_rows(2)
                     .desired_width(420.),
             );
-            if ui.button("Connect with this cookie").clicked() {
+            if ui.button(crate::tr("Connect with this cookie")).clicked() {
                 self.account.connect("paste", ctx)
             }
             ui.separator();
-            ui.heading("Permanent session (OAuth)");
-            ui.label("Use a TV and limited-input OAuth client for code sign-in.");
+            ui.heading(crate::tr("Permanent session (OAuth)"));
+            ui.label(crate::tr("Use a TV and limited-input OAuth client for code sign-in."));
             ui.add(
                 TextEdit::singleline(&mut self.account.client)
-                    .hint_text("Client ID")
+                    .hint_text(crate::tr("Client ID"))
                     .desired_width(420.),
             );
             ui.add(
                 TextEdit::singleline(&mut self.account.secret)
-                    .hint_text("Client secret")
+                    .hint_text(crate::tr("Client secret"))
                     .password(true)
                     .desired_width(420.),
             );
-            if ui.button("Get code").clicked() {
+            if ui.button(crate::tr("Get code")).clicked() {
                 self.account.connect("device", ctx)
             }
             ui.horizontal(|ui| {
                 ui.hyperlink_to(
-                    "Enable YouTube API",
+                    tr("Enable YouTube API"),
                     "https://console.cloud.google.com/apis/library/youtube.googleapis.com",
                 );
                 ui.hyperlink_to(
-                    "Create OAuth client",
+                    tr("Create OAuth client"),
                     "https://console.cloud.google.com/auth/clients",
                 );
             });
             ui.separator();
-            if ui.button("Last.fm scrobbling...").clicked() {
+            if ui.button(crate::tr("Last.fm scrobbling...")).clicked() {
                 self.lastfm.open = true;
                 self.account.open = false
             }

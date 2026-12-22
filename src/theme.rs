@@ -210,9 +210,9 @@ impl Art {
                         if budget >= bytes && initial == display.load(Relaxed) {
                             budget -= bytes;
                             cache.push(entry.clone())
-                        } else {
+                        } else if budget != 0 || !cache.is_empty() {
                             budget = 0;
-                            cache.clear();
+                            cache = Vec::new();
                         }
                         if tx.send(entry).is_err() {
                             return;
@@ -320,8 +320,62 @@ impl Art {
         }
     }
 }
+struct Movie {
+    frames: Receiver<Vec<u8>>,
+    recycle: SyncSender<Vec<u8>>,
+    pixels: Option<Arc<Vec<u8>>>,
+    next: Instant,
+}
+impl Movie {
+    fn open(path: PathBuf) -> Self {
+        let (tx,frames) = sync_channel(1);
+        let (recycle,free) = sync_channel(1);
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let Ok(mut child) = cmd("ffmpeg")
+                .args(["-nostdin","-loglevel","error","-hwaccel","auto","-threads","2",
+                    "-filter_threads","2","-stream_loop","-1","-i"])
+                .arg(path)
+                .args(["-an","-sn","-vf","fps=24,scale=960:540:out_range=tv:out_color_matrix=bt601",
+                    "-pix_fmt","nv12","-threads","1","-f","rawvideo","pipe:1"])
+                .stdout(std::process::Stdio::piped()).spawn() else { return };
+            let mut pipe = child.stdout.take().unwrap();
+            loop {
+                let mut buf = free.try_recv().unwrap_or_else(|_| vec![0;960*540*3/2]);
+                if pipe.read_exact(&mut buf).is_err() || tx.send(buf).is_err() { break; }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        Self {frames,recycle,pixels:None,next:Instant::now()}
+    }
+    fn paint(&mut self,ctx:&Context,canvas:Rect)->bool {
+        let now=Instant::now();
+        let interval=Duration::from_secs_f32(1./24.);
+        if now+Duration::from_millis(3)>=self.next {
+            match self.frames.try_recv() {
+                Ok(buf)=>{
+                    if let Some(old)=self.pixels.replace(Arc::new(buf)).and_then(Arc::into_inner) {
+                        let _=self.recycle.try_send(old);
+                    }
+                    self.next+=interval;
+                    if self.next<=now {self.next=now+interval;}
+                }
+                Err(TryRecvError::Disconnected)=>return false,
+                Err(TryRecvError::Empty)=>(),
+            }
+        }
+        if let Some(frame)=&self.pixels {
+            gpu::paint(&ctx.layer_painter(LayerId::background()),canvas,0,[960,540],frame.clone());
+        }
+        animation_repaint(ctx,self.next.saturating_duration_since(now).max(Duration::from_millis(10)));
+        true
+    }
+}
 #[derive(Default)]
 pub struct Theme {
+    pub(super) movie_path: Option<PathBuf>,
+    movie: Option<Movie>,
     pub art_visible: bool,
     pub data: Value,
     pub name: String,
@@ -496,6 +550,7 @@ impl Theme {
 
         let dir = root().join("themes").join(name);
         let mut art = vec![];
+        let mut movie_path = None;
         if let Some(path) = data["fondo"][if data["fondo"]["modo"] == "video" {
             "video_path"
         } else {
@@ -505,7 +560,12 @@ impl Theme {
         .filter(|s| {
             !s.is_empty() && (data["fondo"]["modo"] == "imagen" || data["fondo"]["modo"] == "video")
         }) {
-            art.push(Art::load(dir.join(path), None))
+            let file=dir.join(path);
+            if file.extension().is_some_and(|s|s.eq_ignore_ascii_case("mp4")) {
+                movie_path=Some(file);
+            } else {
+                art.push(Art::load(file, None))
+            }
         }
         for s in data["stickers"].as_array().into_iter().flatten() {
             let v = |k: &str| s[k].as_f64().unwrap_or_default() as f32;
@@ -547,6 +607,8 @@ impl Theme {
                 .clamp(40., 1100.) as f32,
             data,
             art,
+            movie_path,
+            movie:None,
             layers: Default::default(),
             art_visible: false,
         }
@@ -595,6 +657,12 @@ impl Theme {
             area.min + area.size() * vec2(inset("inset_left"), inset("inset_top")),
             area.max - area.size() * vec2(inset("inset_right"), inset("inset_bottom")),
         );
+        if let Some(path)=&self.movie_path {
+            if !gpu::available() || !self.movie.get_or_insert_with(||Movie::open(path.clone())).paint(ctx,canvas) {
+                self.movie=None;
+                self.art.push(Art::load(self.movie_path.take().unwrap(),None));
+            }
+        }
         for art in &mut self.art {
             if art.rect.is_none() {
                 art.draw(ctx, Some(canvas))
@@ -719,6 +787,7 @@ impl Theme {
         ctx.set_fonts(fonts)
     }
     pub fn control(&self, ui: &mut Ui, key: &str, label: &str) -> Response {
+        let label = crate::tr(label);
         let icon = self.data["iconos"][key]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -936,6 +1005,7 @@ impl Theme {
         r
     }
     pub fn header_button(&self, ui: &mut Ui, label: &str) -> Response {
+        let label = crate::tr(label);
         let font = FontId::proportional(
             self.num("lista", "playlist_button_size", 14.)
                 .clamp(7., 52.),

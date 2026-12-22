@@ -217,10 +217,12 @@ fn packet_capacity(source: &str, rate: u32) -> usize {
 }
 fn packets(mut reader: impl Read, tx: SyncSender<Vec<f32>>) {
     let mut bytes = [0u8; PACKET_FRAMES * 8];
+    // Send the first 5 ms at 48 kHz immediately; fill the reserve during playback.
+    let mut target = 256 * 8;
     loop {
         let mut n = 0;
-        while n < bytes.len() {
-            match reader.read(&mut bytes[n..]) {
+        while n < target {
+            match reader.read(&mut bytes[n..target]) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => break,
                 Ok(count) => n += count,
@@ -237,6 +239,7 @@ fn packets(mut reader: impl Read, tx: SyncSender<Vec<f32>>) {
         if tx.send(samples).is_err() {
             break;
         }
+        target = bytes.len();
     }
 }
 pub struct Prepared {
@@ -357,6 +360,20 @@ impl Drop for Audio {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+#[test]
+fn first_audio_packet_precedes_end_of_input() {
+    struct Stream(bool);
+    impl Read for Stream {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            assert!(!self.0, "reader waited for the rest of the song");
+            self.0 = true;
+            Ok(out.len().min(256 * 8))
+        }
+    }
+    let (tx, rx) = sync_channel(1);
+    drop(rx);
+    packets(Stream(false), tx);
 }
 #[test]
 fn network_reserve_survives_six_seconds_without_input() {

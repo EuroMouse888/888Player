@@ -333,7 +333,7 @@ impl LastFm {
     }
     pub fn history_ui(&mut self, ui: &mut Ui) {
         ui.separator();
-        ui.strong("Listening history & metadata");
+        ui.strong(crate::tr("Listening history & metadata"));
         if self.read_only {
             ui.label(&self.status);
             return;
@@ -352,49 +352,49 @@ impl LastFm {
             Grid::new("log_destinations")
                 .spacing([18., 6.])
                 .show(ui, |ui| {
-                    ui.label("Save");
-                    ui.strong("Local folder");
+                    ui.label(crate::tr("Save"));
+                    ui.strong(crate::tr("Local folder"));
                     ui.strong("Last.fm");
                     ui.end_row();
-                    ui.label("Play history");
-                    ui.checkbox(&mut local, "Log plays");
-                    ui.checkbox(&mut remote, "Scrobble");
+                    ui.label(crate::tr("Play history"));
+                    ui.checkbox(&mut local, crate::tr("Log plays"));
+                    ui.checkbox(&mut remote, crate::tr("Scrobble"));
                     ui.end_row();
-                    ui.label("Metadata");
-                    ui.checkbox(&mut lm, "JSON cache");
-                    ui.checkbox(&mut fm, "888Player Last.fm cache");
+                    ui.label(crate::tr("Metadata"));
+                    ui.checkbox(&mut lm, crate::tr("JSON cache"));
+                    ui.checkbox(&mut fm, crate::tr("888Player Last.fm cache"));
                     ui.end_row();
                 });
-            ui.weak("Uncheck both boxes in a row to stop saving it. Existing files are kept.");
+            ui.weak(crate::tr("Uncheck both boxes in a row to stop saving it. Existing files are kept."));
             if !linked {
-                ui.weak("Last.fm network features wait until you connect an account.");
+                ui.weak(crate::tr("Last.fm network features wait until you connect an account."));
             }
             ui.add_enabled(
                 remote,
-                Checkbox::new(&mut now, "Show Now Playing on Last.fm"),
+                Checkbox::new(&mut now, crate::tr("Show Now Playing on Last.fm")),
             );
             ui.add_enabled(
                 local,
-                Checkbox::new(&mut instant, "Log locally as soon as playback starts"),
+                Checkbox::new(&mut instant, crate::tr("Log locally as soon as playback starts")),
             );
             ui.add_enabled(
                 local,
                 Checkbox::new(
                     &mut include,
-                    "Include video ID or local file path in play log",
+                    crate::tr("Include video ID or local file path in play log"),
                 ),
             );
-            ui.weak("By default, plays count after half the song or 4 minutes, whichever comes first. Tracks of 30 seconds or less are skipped.");
+            ui.weak(crate::tr("By default, plays count after half the song or 4 minutes, whichever comes first. Tracks of 30 seconds or less are skipped."));
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Choose folder…").clicked() {
+                if ui.button(crate::tr("Choose folder…")).clicked() {
                     if let Some(path) = chooser::choose_dir() {
                         opt["folder"] = json!(path)
                     }
                 }
-                if ui.button("Default folder").clicked() {
+                if ui.button(crate::tr("Default folder")).clicked() {
                     opt["folder"] = Value::Null;
                 }
-                if ui.button("Open folder").clicked() {
+                if ui.button(crate::tr("Open folder")).clicked() {
                     let dir = self.folder();
                     if let Err(e) =
                         fs::create_dir_all(&dir).and_then(|_| cmd("explorer.exe").arg(dir).spawn())
@@ -440,13 +440,13 @@ impl LastFm {
         }
         ui.label(self.folder().display().to_string());
         ui.weak(
-            "plays.jsonl · lastfm-cache.json · Plain text. Use a separate folder per listener.",
+            crate::tr("plays.jsonl · lastfm-cache.json · Plain text. Use a separate folder per listener."),
         );
-        ui.weak("Scrobbles require artist and title. The Last.fm cache is stored by 888Player, not uploaded as a file.");
+        ui.weak(crate::tr("Scrobbles require artist and title. The Last.fm cache is stored by 888Player, not uploaded as a file."));
         if !busy
             && lm
             && ui
-                .button("Copy missing Last.fm cache entries to local folder")
+                .button(crate::tr("Copy missing Last.fm cache entries to local folder"))
                 .clicked()
         {
             let mut n = 0;
@@ -467,7 +467,7 @@ impl LastFm {
             };
         }
         if busy {
-            if ui.button("Cancel import").clicked() {
+            if ui.button(crate::tr("Cancel import")).clicked() {
                 self.history.import = None;
                 self.history.recent.clear();
                 self.history.totals.clear();
@@ -479,7 +479,7 @@ impl LastFm {
         } else if ui
             .add_enabled(
                 linked && local,
-                Button::new("Import Last.fm history into local log"),
+                Button::new(crate::tr("Import Last.fm history into local log")),
             )
             .on_disabled_hover_text("Connect Last.fm and enable Log plays first")
             .clicked()

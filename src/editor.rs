@@ -67,40 +67,40 @@ impl Player {
         let mut save = false;
         let mut cover_window = false;
         desktop::dialog(ctx, "Edit YouTube playlist", &mut open, [460., 410.], |ui| {
-            ui.label("Name");
+            ui.label(crate::tr("Name"));
             ui.text_edit_singleline(&mut edit.title);
-            ui.checkbox(&mut edit.replace_description, "Replace description (empty clears it)");
+            ui.checkbox(&mut edit.replace_description, crate::tr("Replace description (empty clears it)"));
             if edit.replace_description { ui.text_edit_multiline(&mut edit.description); }
-            ui.label("Privacy");
+            ui.label(crate::tr("Privacy"));
             if edit.lookup.is_some() {ui.spinner();}
             if edit.lookup_failed {
-                ui.label("Could not read the current privacy from YouTube.");
-                if ui.button("Retry").clicked() {edit.lookup_failed=false;}
+                ui.label(crate::tr("Could not read the current privacy from YouTube."));
+                if ui.button(crate::tr("Retry")).clicked() {edit.lookup_failed=false;}
             }
             ui.add_enabled_ui(!edit.original_privacy.is_empty(),|ui| ui.horizontal(|ui| {
                 for (value, label) in [("private","Private"), ("unlisted","Unlisted"), ("public","Public")] {
-                    ui.selectable_value(&mut edit.privacy, value, label);
+                    ui.selectable_value(&mut edit.privacy, value, tr(label));
                 }
             }));
             ui.separator();
             if self.account.google.is_some() {
                 ui.horizontal(|ui| {
-                    if ui.button("Choose square JPG or PNG").clicked() { chooser::choose_asset(&mut edit.cover); }
-                    if ui.button("Clear selection").clicked() { edit.cover.clear(); }
+                    if ui.button(crate::tr("Choose square JPG or PNG")).clicked() { chooser::choose_asset(&mut edit.cover); }
+                    if ui.button(crate::tr("Clear selection")).clicked() { edit.cover.clear(); }
                 });
                 ui.label(&edit.cover);
             } else {
                 #[cfg(all(windows,feature="distribution"))]
                 {
-                    cover_window = ui.add_enabled(self.pending_change.is_none() && self.account.task.is_none(), Button::new("Change cover in 888Player")).clicked();
-                    ui.label("Use the pencil on the cover in the private YouTube window, then close it to refresh.");
+                    cover_window = ui.add_enabled(self.pending_change.is_none() && self.account.task.is_none(), Button::new(crate::tr("Change cover in 888Player"))).clicked();
+                    ui.label(crate::tr("Use the pencil on the cover in the private YouTube window, then close it to refresh."));
                 }
             }
-            ui.hyperlink_to("Open playlist on YouTube", format!("https://www.youtube.com/playlist?list={}",edit.id));
-            ui.label("Changes are saved directly to YouTube.");
+            ui.hyperlink_to(tr("Open playlist on YouTube"), format!("https://www.youtube.com/playlist?list={}",edit.id));
+            ui.label(crate::tr("Changes are saved directly to YouTube."));
             let enabled = self.pending_change.is_none() && self.account.task.is_none() && !self.account.name.is_empty()
                 && !edit.title.trim().is_empty() && (edit.changes()!=json!({}) || !edit.cover.is_empty());
-            save = ui.add_enabled(enabled, Button::new("Save to YouTube")).clicked();
+            save = ui.add_enabled(enabled, Button::new(crate::tr("Save to YouTube"))).clicked();
         });
         #[cfg(all(windows,feature="distribution"))]
         if cover_window && self.pending_change.is_none() {
@@ -143,7 +143,7 @@ fn edit_keeps_unspecified_fields() {
 pub fn menu(row: &Response, name: &str, id: &str, draft: &mut Option<Editor>) {
     if !id.starts_with("VLPL") { return; }
     row.context_menu(|ui| {
-        if ui.button("Edit YouTube playlist").clicked() {
+        if ui.button(crate::tr("Edit YouTube playlist")).clicked() {
             *draft = Some(Editor::new(name, id));
             ui.close_menu();
         }

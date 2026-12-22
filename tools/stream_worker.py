@@ -10,8 +10,14 @@ options = {
     "noplaylist": True,
     "format": "bestaudio/best",
     "socket_timeout": 8,
-    "retries": 1,
-    "extractor_retries": 1,
+    # Keep HLS audio as an immediate fallback. The full CLI lookup is
+    # still available for tracks that require additional player requests.
+    "extractor_args": {"youtube": {
+        "player_skip": ["js", "configs"],
+        "skip": ["dash", "translated_subs"],
+    }},
+    "retries": 0,
+    "extractor_retries": 0,
     "skip_download": True,
 }
 with yt_dlp.YoutubeDL(options) as client:
@@ -28,7 +34,7 @@ with yt_dlp.YoutubeDL(options) as client:
                 "formats": [
                     {k: f.get(k) for k in ("url", "height", "fps", "protocol", "vcodec", "acodec", "has_drm")}
                     for f in data.get("formats", [])
-                    if f.get("height") and f.get("vcodec") != "none"
+                    if f.get("height") or f.get("protocol") in ("m3u8", "m3u8_native")
                 ],
             }
         except Exception as error:

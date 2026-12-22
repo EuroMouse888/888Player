@@ -7,6 +7,8 @@ mod linux;
 use linux::{chooser, setup, sticker};
 mod account;
 mod editor;
+mod language;
+use language::tr;
 mod audio;
 #[cfg(windows)]
 mod chooser;
@@ -37,6 +39,7 @@ mod system_media;
 mod theme;
 mod theme_picker;
 mod video;
+mod gpu;
 #[cfg(all(windows,feature="distribution"))]
 mod updates;
 #[cfg(all(windows,feature="distribution"))]
@@ -180,6 +183,7 @@ updates:updates::Updater,
     search: Option<Receiver<Result<String, String>>>,
     resolve: Option<streams::PendingAudio>,
     hover_track: Option<(String, Instant, bool)>,
+    hovered_card: Option<String>,
     primed: Vec<String>,
     prefetch: Option<std::thread::JoinHandle<()>>,
     repaint: Option<Context>,
@@ -223,7 +227,7 @@ impl Drop for Player {
 }
 impl Player {
     fn browse(&mut self, name: String, id: String) {
-        if id.starts_with("VL") && self.settings.data["preload"] != false {
+        if self.settings.data["preload"] != false {
             streams::warm_extractor();
         }
         if id != "FEmusic_liked_playlists" {
@@ -343,6 +347,7 @@ impl Player {
         self.results=self.channel_tracks.iter().filter(|t|q.is_empty() || t.title.to_lowercase().contains(&q)).cloned().collect();
     }
     fn search(&mut self) {
+        if self.settings.data["preload"] != false { streams::warm_extractor(); }
         let q = self.q.trim().to_owned();
         if let Some(id) = playlist::channel_url(&q) {
             self.browse("Channel".into(), id);
@@ -645,6 +650,7 @@ impl Player {
                 return;
             }
         }
+        streams::trace("stopped_after_error");
         self.playback_error = error.clone();
         self.status = error
     }
@@ -742,6 +748,7 @@ impl Player {
             }
         }
         if self.retry_audio.is_some_and(|at| Instant::now() >= at) {
+            streams::trace("auto_resume");
             self.resume();
         }
         if let Some(pending) = &self.resolve { pending.configure(self.volume,self.eq_values()); }
@@ -873,6 +880,8 @@ impl eframe::App for Player {
         [0.; 4]
     }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        gpu::enable(frame.gl().is_some());
+        language::activate(&self.settings.data);
         #[cfg(windows)]
         if self.setup.blocked(ctx) { return; }
         #[cfg(windows)]
@@ -896,8 +905,10 @@ impl eframe::App for Player {
         self.equalizer_ui(ctx);
         // Space toggles play/pause when the main window is focused and no text
         // field is capturing the keyboard.
-        if ctx.input(|i| i.key_pressed(Key::Space)) && !ctx.wants_keyboard_input() {
+        if ctx.input(|i| i.focused && i.events.iter().any(|e| matches!(e,
+            Event::Key { key: Key::Space, pressed: true, repeat: false, .. }))) && !ctx.wants_keyboard_input() {
             if self.start.is_some() || self.loading() {
+                streams::trace("space_pause");
                 self.pause();
             } else if self.source.is_empty() && !self.queue.is_empty() {
                 self.play(self.index);
@@ -940,10 +951,13 @@ self.downloader.poll();
         }
         let active = self.start.is_some() || self.resolve.is_some() || self.retry_audio.is_some();
         if vp.2 == Some(true) {
+            self.video.stop();
             self.theme.move_stickers(ctx, self.owner);
             self.video_initial = None;
             self.persist(false);
-            repaint_in(ctx, Duration::from_millis(if active { 33 } else { 250 }));
+            let urgent = self.starting() || self.deck.incoming.is_some()
+                || current.as_ref().is_some_and(|t| t.len - playhead < 16.);
+            repaint_in(ctx, Duration::from_millis(if !active { 500 } else if urgent { 30 } else { 180 }));
             return;
         }
         if !self.settings.error.is_empty() {
@@ -1051,7 +1065,7 @@ self.downloader.poll();
                                         ui.visuals().text_color(),
                                     ))
                                     .desired_width(320.)
-                                    .hint_text("Search or paste a YouTube URL"),
+                                    .hint_text(crate::tr("Search or paste a YouTube URL")),
                             );
                             if self.theme.control(ui, "search", "Search").clicked()
                                 || r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
@@ -1060,16 +1074,16 @@ self.downloader.poll();
                             }
                             let mut chosen=false;
                             ComboBox::from_id_salt("search-kind")
-                                .selected_text(SEARCH_TYPES[self.search_kind]).show_ui(ui,|ui|{
+                                .selected_text(tr(SEARCH_TYPES[self.search_kind])).show_ui(ui,|ui|{
                                     for (index,label) in SEARCH_TYPES.iter().enumerate() {
-                                        chosen |= ui.selectable_value(&mut self.search_kind,index,*label).clicked();
+                                        chosen |= ui.selectable_value(&mut self.search_kind,index,tr(label)).clicked();
                                     }
                                 });
                             if chosen {
                                 if !self.q.trim().is_empty() { self.search(); }
                                 else if self.search_kind==1 { self.open_songs(); }
                             }
-                            if self.theme.action_button(ui, "Open URL").clicked() {
+                            if self.theme.action_button(ui, crate::tr("Open URL")).clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
                                 r.request_focus();
                             }
@@ -1080,7 +1094,8 @@ self.downloader.poll();
                             {
                                 loading_indicator(ui);
                             }
-                            if self.starting() && ui.small_button("Cancel loading").clicked() {
+                            if self.starting() && ui.small_button(crate::tr("Cancel loading")).clicked() {
+                                streams::trace("cancel_loading");
                                 self.pause();
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1089,9 +1104,9 @@ self.downloader.poll();
                                     .action_button(
                                         ui,
                                         if self.account.checking && self.page.is_some() {
-                                            "Connecting..."
+                                            tr("Connecting...")
                                         } else if self.account.name.is_empty() || self.settings.data["hide_account_name"] == true {
-                                            "Google account"
+                                            tr("Google account")
                                         } else {
                                             &self.account.name
                                         },
@@ -1103,10 +1118,10 @@ self.downloader.poll();
                                 if self.theme.action_button(ui, "Last.fm").clicked() {
                                     self.lastfm.open = true
                                 }
-                                if self.theme.action_button(ui, "Customize").clicked() {
+                                if self.theme.action_button(ui, crate::tr("Customize")).clicked() {
                                     self.custom = true
                                 }
-                                if self.theme.action_button(ui, "Song details").clicked() {
+                                if self.theme.action_button(ui, crate::tr("Song details")).clicked() {
                                     self.details = current.clone();
                                     if let Some(t) = &self.details {
                                         self.album = self.lastfm.album(t)
@@ -1116,9 +1131,9 @@ self.downloader.poll();
                         });
                         ui.add_space(8.);
                         if self.resolve.is_some() && self.status.is_empty() {
-                            ui.label("Loading audio… Playback starts automatically.");
+                            ui.label(crate::tr("Loading audio… Playback starts automatically."));
                         } else if !self.status.is_empty() {
-                            ui.colored_label(Color32::LIGHT_RED, &self.status);
+                            ui.colored_label(Color32::LIGHT_RED, tr(&self.status));
                         }
                     });
             });
@@ -1239,6 +1254,7 @@ self.downloader.poll();
                                         .clicked()
                                     {
                                         if running {
+                                            streams::trace("button_pause");
                                             self.pause()
                                         } else if self.source.is_empty() {
                                             self.play(self.index)
@@ -1282,7 +1298,7 @@ self.downloader.poll();
                                         self.theme.control(ui, if liked {"like_on"} else {"like_off"},
                                             if liked {"Remove like"} else {"Like on YouTube"})
                                     }).inner;
-                                    if like.on_disabled_hover_text("Requires a YouTube track and no pending update").clicked() {
+                                    if like.on_disabled_hover_text(crate::tr("Requires a YouTube track and no pending update")).clicked() {
                                         if let Some(id) = id {
                                             self.change(if liked {"Remove rating"} else {"Like"}.into(), id.into());
                                         }
@@ -1306,7 +1322,7 @@ self.downloader.poll();
                                         self.settings.data["crossfade"]=(!fade).into();
                                         self.settings.changed=Some(Instant::now());
                                     }
-                                    if self.theme.action_button(ui,"EQ").on_hover_text("Equalizer").clicked(){self.deck.equalizer=true;}
+                                    if self.theme.action_button(ui,"EQ").on_hover_text(crate::tr("Equalizer")).clicked(){self.deck.equalizer=true;}
                                     self.theme.slider_style(ui, "slider_volumen");
                                     {
                                         self.theme.layer(
@@ -1327,7 +1343,7 @@ self.downloader.poll();
                                         if self
                                             .theme
                                             .action_button(ui, "-")
-                                            .on_hover_text("Volume down")
+                                            .on_hover_text(crate::tr("Volume down"))
                                             .clicked()
                                         {
                                             self.volume = (self.volume - step).max(0.)
@@ -1340,7 +1356,7 @@ self.downloader.poll();
                                         if self
                                             .theme
                                             .action_button(ui, "+")
-                                            .on_hover_text("Volume up")
+                                            .on_hover_text(crate::tr("Volume up"))
                                             .clicked()
                                         {
                                             self.volume = (self.volume + step).min(100.)
@@ -1375,7 +1391,7 @@ self.downloader.poll();
                 saved = self.lastfm.edit(ui, t, &mut self.album);
                 ui.label(clock(t.len));
                 ui.label(&t.url);
-                if self.theme.action_button(ui, "Copy URL").clicked() {
+                if self.theme.action_button(ui, crate::tr("Copy URL")).clicked() {
                     ctx.copy_text(t.url.clone())
                 }
                 self.stats.show(ui,&t.url);
@@ -1429,7 +1445,7 @@ self.downloader.poll();
                         _ => continue,
                     };
                     let label = if k == "cola" {
-                        format!("Queue ({})", self.queue.len())
+                        format!("{} ({})", tr("Queue"), self.queue.len())
                     } else {
                         label.to_owned()
                     };
@@ -1442,7 +1458,7 @@ self.downloader.poll();
                     };
                     if self
                         .theme
-                        .menu_button(ui, k.as_str().unwrap_or_default(), &label, selected)
+                        .menu_button(ui, k.as_str().unwrap_or_default(), tr(&label), selected)
                         .clicked()
                     {
                         if url.is_empty() {
@@ -1468,16 +1484,16 @@ self.downloader.poll();
                     }
                 }
                 ui.separator();
-                if self.theme.action_button(ui, "+ New YT playlist").clicked() {
+                if self.theme.action_button(ui, crate::tr("+ New YT playlist")).clicked() {
                     self.new_video = Some(String::new())
                 }
                 let mut selected = None;
-                let focus=self.theme.action_button(ui,"Search Playlists").clicked();
+                let focus=self.theme.action_button(ui,crate::tr("Search Playlists")).clicked();
                 if focus {
                     self.playlist_filter=if self.playlist_filter.is_some(){None}else{Some(String::new())};
                 }
                 if let Some(query)=&mut self.playlist_filter {
-                    let field=ui.add(TextEdit::singleline(query).hint_text("Filter my playlists").desired_width(ui.available_width()));
+                    let field=ui.add(TextEdit::singleline(query).hint_text(crate::tr("Filter my playlists")).desired_width(ui.available_width()));
                     if focus { field.request_focus(); }
                     if field.changed() { ui.ctx().request_repaint(); }
                     if field.lost_focus() && ui.input(|i|i.key_pressed(Key::Escape)) {self.playlist_filter=None;}
@@ -1501,20 +1517,20 @@ self.downloader.poll();
                     .show(ui, |ui| {
                         self.theme.fonts(ui, "font_library");
                         if rows.is_empty() && self.playlist_filter.is_some() {
-                            ui.label(if self.playlists.is_empty() {"Open Playlists to load your library"} else {"No matching playlists"});
+                            ui.label(if self.playlists.is_empty() {tr("Open Playlists to load your library")} else {tr("No matching playlists")});
                         }
                         for (name,id) in rows {
                             let pinned=pins.contains(id);
                             let label=if pinned {format!("★ {name}")} else {name.clone()};
                             let row=ui.push_id(id,|ui|self.theme.playlist_button(ui,&label,ui.available_width())).inner;
                             row.context_menu(|ui|{
-                                if ui.button(if pinned {"Unpin playlist"} else {"Pin playlist"}).clicked() {
+                                if ui.button(if pinned {tr("Unpin playlist")} else {tr("Pin playlist")}).clicked() {
                                     if pinned {pins.retain(|p|p!=id);} else {pins.push(id.clone());}
                                     self.settings.data["pinned_playlists"]=serde_json::json!(pins);
                                     self.settings.changed=Some(Instant::now());
                                     ui.close_menu();
                                 }
-                                if id.starts_with("VLPL") && ui.button("Edit YouTube playlist").clicked() {
+                                if id.starts_with("VLPL") && ui.button(crate::tr("Edit YouTube playlist")).clicked() {
                                     self.playlist_edit=Some(editor::Editor::new(name,id));
                                     ui.close_menu();
                                 }
@@ -1544,7 +1560,7 @@ self.downloader.poll();
                     if ui
                         .add_enabled(
                             !self.new_title.trim().is_empty() && self.pending_change.is_none(),
-                            Button::new("Create"),
+                            Button::new(crate::tr("Create")),
                         )
                         .clicked()
                     {
@@ -1597,7 +1613,8 @@ self.downloader.poll();
                                     .text_styles
                                     .insert(style, FontId::proportional(size));
                             }
-                            let count = format!("{} tracks", self.results.len());
+                            let title = tr(title);
+                            let count = format!("{} {}", self.results.len(), tr("tracks"));
                             let reserve = if self.show_queue {
                                 0.
                             } else {
@@ -1620,7 +1637,7 @@ self.downloader.poll();
                                 .map(|(_, label)| {
                                     ui.painter()
                                         .layout_no_wrap(
-                                            label.into(),
+                                            tr(label).into(),
                                             FontId::proportional(size),
                                             Color32::WHITE,
                                         )
@@ -1654,7 +1671,7 @@ self.downloader.poll();
                             );
                             if self.show_queue {
                                 if !self.queue.is_empty() && self.theme.header_button(ui,"Clear queue")
-                                    .on_hover_text("Keep the current song until it ends, then remove it too").clicked() {
+                                    .on_hover_text(crate::tr("Keep the current song until it ends, then remove it too")).clicked() {
                                     self.clear_upcoming();
                                 }
                             } else {
@@ -1688,7 +1705,7 @@ self.downloader.poll();
                                 if !self.show_queue && self.section.starts_with("radio:") {
                                     let mut discovery = self.radio_unheard;
                                     if ui
-                                        .checkbox(&mut discovery, "Discover unheard songs only")
+                                        .checkbox(&mut discovery, crate::tr("Discover unheard songs only"))
                                         .clicked()
                                     {
                                         self.radio_unheard = discovery;
@@ -1700,7 +1717,7 @@ self.downloader.poll();
                                         self.browse(name, id)
                                     }
                                     ui.label(
-                                        RichText::new("Skips songs you already played (Last.fm)")
+                                        RichText::new(crate::tr("Skips songs you already played (Last.fm)"))
                                             .weak(),
                                     );
                                 }
@@ -1713,13 +1730,13 @@ self.downloader.poll();
                         if let Some(tex)=self.covers.get(ctx,&self.section) {
                             ui.image((tex,Vec2::splat(38.)));
                         }
-                        let field=ui.add(TextEdit::singleline(&mut self.channel_filter).hint_text("Search this channel").desired_width(205.));
-                        let clear=!self.channel_filter.is_empty() && ui.small_button("Clear").clicked();
+                        let field=ui.add(TextEdit::singleline(&mut self.channel_filter).hint_text(crate::tr("Search this channel")).desired_width(205.));
+                        let clear=!self.channel_filter.is_empty() && ui.small_button(crate::tr("Clear")).clicked();
                         if clear {self.channel_filter.clear();}
                         if clear || field.changed() {self.filter_channel();}
                     });
                     if self.results.is_empty() && !self.channel_filter.is_empty() {
-                        ui.label(if self.page.is_some() {"Searching channel…"} else {"No matching songs or videos"});
+                        ui.label(if self.page.is_some() {tr("Searching channel…")} else {tr("No matching songs or videos")});
                     }
                 }
                 // Playlist pages show only their own tracks. Channel pages keep
@@ -1808,6 +1825,7 @@ self.downloader.poll();
 
                 let mut action = None;
                 let mut hovered_track = None;
+                self.hovered_card = None;
                 let mut visible_tracks = 0..0;
 
                 let mut target = None;
@@ -2026,7 +2044,7 @@ self.downloader.poll();
                             if !self.show_queue && self.section.starts_with("VL") {
                                 if let Some(id) = t.url.strip_prefix(music::VIDEO) {
                                     let liked = self.section == "VLLM";
-                                    if (liked || !t.set_video.is_empty()) && ui.small_button("Remove").on_hover_text("Remove from this playlist").clicked() {
+                                    if (liked || !t.set_video.is_empty()) && ui.small_button(crate::tr("Remove")).on_hover_text(crate::tr("Remove from this playlist")).clicked() {
                                         song_menu.change = Some((if liked { "Remove rating".into() } else {
                                             format!("remove:{}:{}", self.section, t.set_video)
                                         }, id.to_owned()));
@@ -2109,7 +2127,8 @@ self.downloader.poll();
                         }
                     }
                 }
-                if action.is_none() && !self.loading() && self.settings.data["preload"] != false
+                hovered_track = self.hovered_card.take().or(hovered_track);
+                if action.is_none() && !self.starting() && self.settings.data["preload"] != false
                     && ctx.input(|i| i.focused) && !ctx.input(|i| i.pointer.any_down())
                 {
                     if hovered_track.as_deref().is_some_and(streams::cached_or_pending) {
@@ -2252,6 +2271,7 @@ let _=std::fs::create_dir_all(theme::root().join("config"));
                 p.theme = theme;
                 p.settings = settings;
                 p.restore_preferences();
+                if p.settings.data["preload"] != false { streams::warm_extractor(); }
                 #[cfg(windows)]
                 p.setup.run(&cc.egui_ctx);
 #[cfg(all(windows,feature="distribution"))]
@@ -2323,6 +2343,10 @@ impl Player {
                 );
             }
             if response.hovered() {
+                if self.settings.data["preload"] != false && !self.starting()
+                    && t.url.starts_with(music::VIDEO) {
+                    self.hovered_card = Some(t.url.clone());
+                }
                 paint.rect_filled(cover, 6., Color32::from_black_alpha(105));
                 paint.text(
                     cover.center(),
@@ -2393,11 +2417,11 @@ impl Player {
                         _=>true,
                     });
                     if available && i==3 {
-                        if ui.button(*label).clicked() { self.open_songs(); }
-                    } else if available { ui.selectable_value(&mut self.explore_filter,i,*label); }
+                        if ui.button(tr(label)).clicked() { self.open_songs(); }
+                    } else if available { ui.selectable_value(&mut self.explore_filter,i,tr(label)); }
                 }
                 if self.page.is_some() {loading_indicator(ui);}
-                else if ui.button("Refresh").clicked() {
+                else if ui.button(crate::tr("Refresh")).clicked() {
                     self.browse("Explore".into(),"FEmusic_explore".into());
                 }
             });
@@ -2405,8 +2429,8 @@ impl Player {
             ui.separator();
         } else {
             ui.horizontal(|ui| {
-                ui.heading("Your music");
-                if ui.button("Songs").clicked() {self.open_songs();}
+                ui.heading(crate::tr("Your music"));
+                if ui.button(crate::tr("Songs")).clicked() {self.open_songs();}
             });
         }
         let shelves = std::mem::take(&mut self.shelves);
@@ -2434,14 +2458,14 @@ impl Player {
                     ui.visuals().text_color(),
                 );
                 ui.add_space(10.);
-                let title=RichText::new(&shelf.title).strong().size(16.);
+                let title=RichText::new(tr(&shelf.title)).strong().size(16.);
                 if shelf.title.eq_ignore_ascii_case("songs") {
                     if ui.button(title).clicked() { open_songs = true; }
                 } else { ui.label(title); }
-                ui.label(RichText::new(format!("{} items", items.len() + shelf.links.len()))
+                ui.label(RichText::new(format!("{} {}", items.len() + shelf.links.len(), tr("items")))
                     .weak()
                     .size(11.));
-                if !items.is_empty() && ui.button("Play all").clicked() {
+                if !items.is_empty() && ui.button(crate::tr("Play all")).clicked() {
                     self.library.follow=false;
                     let first=self.queue.len();
                     self.queue.extend_from_slice(items);
@@ -2508,15 +2532,15 @@ impl Player {
         let height=44.+(self.suggestions.len() as f32/per_row).ceil()*200.;
         layout::avoid(ui,self.obstruction,height,|ui,blocked|{
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Suggestions").strong().size(15.));
-            if self.theme.action_button(ui, "Refresh").clicked() {
+            ui.label(RichText::new(crate::tr("Suggestions")).strong().size(15.));
+            if self.theme.action_button(ui, crate::tr("Refresh")).clicked() {
                 if self.suggestion_job.is_none() && self.page.is_none() && !self.results.is_empty() {
                     self.refresh_suggestions();
                 }
             }
             if self.suggestion_job.is_some() || self.page.is_some() { loading_indicator(ui); }
-            else if self.results.is_empty() { ui.label("Add songs to get suggestions"); }
-            if !self.suggestions.is_empty() && self.theme.action_button(ui, "Add all to queue").clicked() {
+            else if self.results.is_empty() { ui.label(crate::tr("Add songs to get suggestions")); }
+            if !self.suggestions.is_empty() && self.theme.action_button(ui, crate::tr("Add all to queue")).clicked() {
                 self.queue.extend(self.suggestions.clone());
                 self.status = format!("Added {} suggestions to the queue", self.suggestions.len())
             }
@@ -2666,29 +2690,29 @@ impl SongMenu {
         section: &str,
     ) {
         response.context_menu(|ui| {
-            if theme.action_button(ui, "Play next").clicked() {
+            if theme.action_button(ui, crate::tr("Play next")).clicked() {
                 self.next = Some(t.clone());
                 ui.close_menu()
             }
-            if theme.action_button(ui,"View lyrics").clicked(){self.lyrics=Some(t.clone());ui.close_menu()}
-            if theme.action_button(ui, "Song details").clicked() {
+            if theme.action_button(ui,crate::tr("View lyrics")).clicked(){self.lyrics=Some(t.clone());ui.close_menu()}
+            if theme.action_button(ui, crate::tr("Song details")).clicked() {
                 self.details = Some(t.clone());
                 ui.close_menu()
             }
             if t.url.starts_with("https://www.youtube.com/watch?v=") {
-                if theme.action_button(ui, "Download MP3").clicked() {
+                if theme.action_button(ui, crate::tr("Download MP3")).clicked() {
                     self.download = Some((t.clone(), "mp3".into()));
                     ui.close_menu()
                 }
-                if theme.action_button(ui, "Download MP4").clicked() {
+                if theme.action_button(ui, crate::tr("Download MP4")).clicked() {
                     self.download = Some((t.clone(), "mp4".into()));
                     ui.close_menu()
                 }
             }
             if let Some(id) = t.url.strip_prefix("https://www.youtube.com/watch?v=") {
                 let mut discovery = discovery;
-                ui.checkbox(&mut discovery, "Discovery: only unheard songs");
-                if theme.action_button(ui, "Start radio").clicked() {
+                ui.checkbox(&mut discovery, crate::tr("Discovery: only unheard songs"));
+                if theme.action_button(ui, crate::tr("Start radio")).clicked() {
                     // The artist widens the mix with related songs so two
                     // radios started from the same song are not identical.
                     self.radio_discovery = Some(discovery);
@@ -2698,18 +2722,18 @@ impl SongMenu {
                     ));
                     ui.close_menu()
                 }
-                if !t.channel.is_empty() && theme.action_button(ui, "Open channel").clicked() {
+                if !t.channel.is_empty() && theme.action_button(ui, crate::tr("Open channel")).clicked() {
                     self.visit = Some((t.artist.clone(), t.channel.clone()));
                     ui.close_menu()
                 }
                 for action in ["Like", "Dislike", "Remove rating"] {
-                    if theme.action_button(ui, action).clicked() {
+                    if theme.action_button(ui, tr(action)).clicked() {
                         self.change = Some((action.to_string(), id.to_string()));
                         ui.close_menu()
                     }
                 }
                 if section.starts_with("VL") && !t.set_video.is_empty() {
-                    if theme.action_button(ui, "Remove from this playlist").clicked() {
+                    if theme.action_button(ui, crate::tr("Remove from this playlist")).clicked() {
                         self.change = Some((
                             format!("remove:{section}:{}", t.set_video),
                             id.to_string(),
@@ -2717,13 +2741,13 @@ impl SongMenu {
                         ui.close_menu()
                     }
                 }
-                ui.menu_button("Save to playlist", |ui| {
-                    if theme.action_button(ui, "+ New private playlist").clicked() {
+                ui.menu_button(crate::tr("Save to playlist"), |ui| {
+                    if theme.action_button(ui, crate::tr("+ New private playlist")).clicked() {
                         self.new_video = Some(id.into());
                         ui.close_menu()
                     }
                     if playlists.is_empty() {
-                        ui.label("Open Playlists to load your library");
+                        ui.label(crate::tr("Open Playlists to load your library"));
                     }
                     for (name, list) in playlists {
                         if list.starts_with("VLPL") && theme.action_button(ui, name).clicked() {
@@ -2733,11 +2757,11 @@ impl SongMenu {
                     }
                 });
             }
-            if theme.action_button(ui, "Copy URL").clicked() {
+            if theme.action_button(ui, crate::tr("Copy URL")).clicked() {
                 ui.ctx().copy_text(t.url.clone());
                 ui.close_menu()
             }
-            if t.url.starts_with("https://") && theme.action_button(ui, "Open in YouTube").clicked()
+            if t.url.starts_with("https://") && theme.action_button(ui, crate::tr("Open in YouTube")).clicked()
             {
                 ui.ctx().open_url(OpenUrl::new_tab(&t.url));
                 ui.close_menu()

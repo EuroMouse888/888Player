@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 #[derive(Clone, Default)]
 struct Streams {
     audio: String,
+    segmented: Option<String>,
     combined: Option<String>,
     video: Vec<(u32, bool, String, Option<f32>)>,
 }
@@ -31,8 +32,8 @@ pub(super) fn trace(event: &'static str) {
     #[cfg(test)]
     println!("{event}");
 }
-// Only one reusable interpreter. A click on a different song never waits
-// behind a speculative lookup: a busy worker falls back to the normal CLI.
+// One warm interpreter, with a second created on demand when a preload
+// is already resolving another track. Neither blocks the UI.
 struct Extractor {
     child: Child,
     replies: Receiver<String>,
@@ -69,6 +70,7 @@ impl Extractor {
     }
 }
 static WORKER: Mutex<Option<Extractor>> = Mutex::new(None);
+static OVERFLOW: Mutex<Option<Extractor>> = Mutex::new(None);
 pub(super) fn warm_extractor() {
     if WORKER.try_lock().is_ok_and(|slot| slot.is_none()) {
         std::thread::spawn(|| {
@@ -83,15 +85,16 @@ fn quick_formats(link: &str) -> Option<Value> {
     if id.len()!=11 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')) {
         return None;
     }
-    let mut slot = WORKER.try_lock().ok()?;
+    let mut slot = WORKER.try_lock().or_else(|_| OVERFLOW.try_lock()).ok()?;
     if slot.is_none() { *slot = Some(Extractor::start()?); }
     let result = slot.as_mut()?.request(id);
     if result.is_none() { *slot = None; }
     result
 }
 pub fn release_idle_worker() {
-    if let Ok(mut slot) = WORKER.try_lock() {
-        if !slot.as_ref().is_some_and(|w| w.last.elapsed() >= Duration::from_secs(45)) { return; }
+    for (worker, seconds) in [(&WORKER, 120), (&OVERFLOW, 15)] {
+        let Ok(mut slot) = worker.try_lock() else { continue };
+        if !slot.as_ref().is_some_and(|w| w.last.elapsed() >= Duration::from_secs(seconds)) { continue; }
         if let Some(worker) = slot.take() {
             std::thread::spawn(move || drop(worker));
         }
@@ -109,7 +112,14 @@ fn parse_formats(doc: &Value) -> Result<Streams, String> {
         let Some(url) = f["url"].as_str().filter(|s| direct(s)) else {
             continue;
         };
-        if f["has_drm"] == true || f["vcodec"] == "none" {
+        if f["has_drm"] == true { continue; }
+        if f["vcodec"] == "none" {
+            // yt-dlp returns formats in ascending preference order. Keep
+            // the best audio-only HLS alternative without opening it yet.
+            if matches!(f["protocol"].as_str(), Some("m3u8" | "m3u8_native"))
+                && f["acodec"] != "none" && url != list.audio {
+                list.segmented = Some(url.to_owned());
+            }
             continue;
         }
         let Some(h) = f["height"].as_u64() else {
@@ -340,6 +350,7 @@ impl PendingAudio {
 
 #[derive(Default)]
 pub struct Recovery {
+    final_retry: bool,
     tried_reader: bool,
     attempts: usize,
     progress: Option<(Instant, f32)>,
@@ -347,25 +358,41 @@ pub struct Recovery {
     direct_retry: bool,
 }
 impl Player {
+    fn stable_playback(&mut self, elapsed: f32) {
+        if elapsed >= 5. && (self.recovery.final_retry || self.recovery.attempts > 0 || self.recovery.direct_retry
+            || self.recovery.restarted_decoder || (self.recovery.tried_reader && !self.source.starts_with(music::VIDEO))) {
+            self.recovery = Recovery::default();
+            // A pipe that breaks mid-song needs fresh links, not a second
+            // sequential download from the start of the same video.
+            self.recovery.tried_reader = self.source.starts_with(music::VIDEO);
+        }
+    }
     // Keep the original URL for transient failures when no alternate exists.
     pub(super) fn retry_current_source(&mut self) -> bool {
-        if self.manually_paused || self.start.is_none() || self.source.is_empty()
-            || self.recovery.direct_retry { return false; }
-        self.recovery.direct_retry = true;
+        if self.manually_paused || self.start.is_none() || self.source.is_empty() { return false; }
+        let mut switched = false;
         if let Some(track) = self.queue.get(self.index) {
             let mut cache = CACHE.lock().unwrap();
             if let Some((_, slot)) = cache.get_mut(&track.url) {
                 if let Some(Ok(list)) = slot.get() {
-                    if list.audio == self.source && list.combined.is_some() {
+                    if list.audio == self.source && (list.segmented.is_some() || list.combined.is_some()) {
                         let mut replacement = list.clone();
-                        replacement.audio = replacement.combined.take().unwrap();
+                        replacement.audio = if let Some(hls) = replacement.segmented.take() {
+                            trace("segmented_audio");
+                            hls
+                        } else {
+                            trace("combined_audio");
+                            replacement.combined.take().unwrap()
+                        };
                         self.source = replacement.audio.clone();
                         *slot = Arc::new(OnceLock::from(Ok(replacement)));
-                        trace("combined_audio");
+                        switched = true;
                     }
                 }
             }
         }
+        if !switched && self.recovery.direct_retry { return false; }
+        self.recovery.direct_retry = true;
         trace("decoder_retry");
         self.recovery.progress = None;
         let next = self.deck.shuffle_target;
@@ -419,18 +446,21 @@ impl Player {
         if !online && at > self.offset {
             return;
         }
+        if at > self.offset && self.recovery.progress.is_none_or(|(_,last)| at > last) {
+            self.stable_playback(at - self.offset);
+        }
         let state = self.recovery.progress.get_or_insert((Instant::now(), at));
         if at > state.1 {
             *state = (Instant::now(), at)
         } else if at == self.offset && !piped && !self.recovery.restarted_decoder
-            && state.0.elapsed() >= Duration::from_millis(1200) {
+            && state.0.elapsed() >= Duration::from_millis(if self.recovery.direct_retry { 3500 } else { 1200 }) {
             // Retry the already resolved source without another network lookup.
             self.recovery.restarted_decoder = true;
             if !self.retry_current_source() {
                 self.stop();
                 self.recover("Audio stream stalled".into());
             }
-        } else if state.0.elapsed() > Duration::from_secs(if piped { 28 } else if at == self.offset { 5 } else { 18 }) {
+        } else if state.0.elapsed() > Duration::from_secs(if at > self.offset { 6 } else if piped { 28 } else { 5 }) {
             self.stop();
             if self.remove_on_finish && self.reached_end(false) {
                 self.finish_retained()
@@ -442,6 +472,7 @@ impl Player {
         }
     }
     pub fn recover(&mut self, error: String) {
+        if self.manually_paused { return; }
         trace("recover");
         let Some(t) = self.queue.get(self.index) else {
             self.status = error;
@@ -452,7 +483,8 @@ impl Player {
             self.fallback(error);
             return;
         }
-        if t.url.starts_with(music::VIDEO) && self.recovery.direct_retry && !self.recovery.tried_reader {
+        if t.url.starts_with(music::VIDEO) && self.recovery.direct_retry && !self.recovery.tried_reader
+            && (self.offset < 5. || self.recovery.attempts > 0) {
             self.recovery.tried_reader = true;
             self.source = t.url.clone();
             self.awaiting_first_audio = true;
@@ -475,6 +507,13 @@ impl Player {
             self.video = Default::default();
             self.awaiting_first_audio = true;
             self.resolve = Some(PendingAudio::new(link, self));
+        } else if t.url.starts_with(music::VIDEO) && self.offset > 0.
+            && !self.source.is_empty() && !self.recovery.final_retry {
+            self.recovery.final_retry = true;
+            self.retry_audio = Some(Instant::now() + Duration::from_secs(2));
+            self.awaiting_first_audio = true;
+            self.status = "Retrying playback…".into();
+            trace("resume_scheduled");
         } else {
             self.fallback(error)
         }
@@ -506,7 +545,8 @@ fn cover_plays_when_both_direct_urls_fail() {
 #[ignore = "Public YouTube track and muted Windows audio output"]
 fn cover_switches_to_combined_audio_without_play() {
     let url = format!("{}dQw4w9WgXcQ", music::VIDEO);
-    let mut list = resolve_formats(&url, true).unwrap();
+    let mut list = resolve_formats(&url, false).unwrap();
+    list.segmented = None;
     let alternate = list.combined.clone().expect("combined track");
     list.audio = "http://127.0.0.1:1/unavailable".into();
     CACHE.lock().unwrap().insert(url.clone(), (Instant::now(), Arc::new(OnceLock::from(Ok(list)))));
@@ -731,6 +771,103 @@ fn repeat_handles_duration_mismatch_and_late_errors() {
     assert!(p.reached_end(false));
     p.queue[0].len = 0.;
     assert!(!p.reached_end(false));
+}
+#[test]
+fn segmented_audio_is_kept_separate_from_video_and_drm() {
+    let list = parse_formats(&serde_json::json!({"url":"https://direct","formats":[
+        {"url":"https://low","vcodec":"none","protocol":"m3u8"},
+        {"url":"https://high","vcodec":"none","protocol":"m3u8_native","acodec":null},
+        {"url":"https://protected","vcodec":"none","protocol":"m3u8_native","has_drm":true},
+        {"url":"https://both","height":360,"acodec":"aac","protocol":"https"}
+    ]})).unwrap();
+    assert_eq!(list.audio, "https://direct");
+    assert_eq!(list.segmented.as_deref(), Some("https://high"));
+    assert_eq!(list.combined.as_deref(), Some("https://both"));
+    assert_eq!(list.video.len(), 1);
+}
+#[test]
+fn manual_pause_cancels_last_resume() {
+    let mut p=Player::default();
+    p.queue.push(Track {url:format!("{}testretry01",music::VIDEO),..Default::default()});
+    p.source="https://example.invalid/audio".into();
+    p.offset=70.;
+    p.recovery.attempts=3;
+    p.recovery.tried_reader=true;
+    p.recover("interrupted".into());
+    assert!(p.loading());
+    p.pause();
+    p.poll();
+    assert!(p.manually_paused && !p.loading() && p.start.is_none());
+    assert_eq!(p.offset,70.);
+    p.manually_paused=false;
+    p.recover("interrupted".into());
+    assert!(!p.loading() && !p.playback_error.is_empty());
+}
+#[test]
+fn renewed_retries_after_stable_audio() {
+    let mut p = Player::default();
+    p.recovery.attempts = 3;
+    p.recovery.direct_retry = true;
+    p.stable_playback(0.5);
+    assert_eq!(p.recovery.attempts, 3);
+    p.stable_playback(6.);
+    assert_eq!(p.recovery.attempts, 0);
+    assert!(!p.recovery.direct_retry);
+    p.pause();
+    p.recover("late error".into());
+    assert!(p.manually_paused && !p.loading() && p.start.is_none());
+}
+#[test]
+#[ignore = "Muted Windows audio and synthetic interrupted stream"]
+fn resumes_mid_song_without_play() {
+    let url = format!("{}testbreak01",music::VIDEO);
+    let file = |n:u32| {
+        let path = std::env::temp_dir().join(format!("888-{}-{n}.wav",std::process::id()));
+        assert!(cmd("ffmpeg").args(["-nostdin","-loglevel","error","-f","lavfi","-i",
+            "anullsrc=r=48000:cl=stereo","-t",&n.to_string()]).arg(&path).status().unwrap().success());
+        path.to_string_lossy().into_owned()
+    };
+    let short=file(6);
+    let full=file(14);
+    let list=Streams { audio:short.clone(),segmented:Some(full.clone()),..Default::default() };
+    CACHE.lock().unwrap().insert(url.clone(),(Instant::now(),Arc::new(OnceLock::from(Ok(list)))));
+    let mut p=Player::default();
+    p.volume=0.;
+    p.play_card(&Track {url:url.clone(),len:14.,..Default::default()});
+    p.recovery.attempts=3;
+    p.recovery.direct_retry=true;
+    let start=Instant::now();
+    while p.pos()<6.5 && start.elapsed()<Duration::from_secs(12) {
+        p.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!((p.offset-6.).abs()<0.05 && p.pos()>=6.5 && p.source==full && p.start.is_some());
+    assert_eq!(p.recovery.attempts,0);
+    println!("Resumed at {:.3}s; now {:.3}s",p.offset,p.pos());
+    p.clear_queue();
+    forget(&url);
+    for path in [short,full] {let _=std::fs::remove_file(path);}
+}
+#[test]
+#[ignore = "Public streaming benchmark, muted Windows audio"]
+fn cold_tracks_start_without_preloading() {
+    let mut p = Player::default();
+    p.settings.data = serde_json::json!({"preload":false});
+    p.volume = 0.;
+    for id in ["9bZkp7q19f0", "dQw4w9WgXcQ", "kJQP7kiw5Fk"] {
+        let url = format!("{}{id}", music::VIDEO);
+        forget(&url);
+        let start = Instant::now();
+        p.play_card(&Track {url:url.clone(),len:200.,..Default::default()});
+        while p.pos() == 0. && start.elapsed() < Duration::from_secs(25) {
+            p.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(p.pos() > 0., "{}", p.status);
+        println!("Cold selection to first samples: {:?}", start.elapsed());
+        p.clear_queue();
+        forget(&url);
+    }
 }
 #[test]
 fn frame_rate_matches_selected_stream() {

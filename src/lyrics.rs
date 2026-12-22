@@ -176,19 +176,19 @@ impl Lyrics {
                 return;
             }
             if self.sheet.lines.is_empty() {
-                ui.label(&self.sheet.plain);
+                ui.label(tr(&self.sheet.plain));
                 return;
             }
             if same {
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut self.follow, "Follow").changed() {
+                    if ui.checkbox(&mut self.follow, crate::tr("Follow")).changed() {
                         self.line = None;
                     }
                     ui.add(
                         Slider::new(&mut self.offset, -8.0..=8.0)
                             .step_by(0.1)
                             .suffix(" s")
-                            .text("Offset"),
+                            .text(crate::tr("Offset")),
                     );
                 });
             }

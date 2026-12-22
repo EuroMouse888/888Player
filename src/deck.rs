@@ -66,7 +66,7 @@ impl Player {
             &mut self.deck.equalizer,
             [380., 320.],
             |ui| {
-                ui.heading("Equalizer");
+                ui.heading(crate::tr("Equalizer"));
                 ui.horizontal(|ui| {
                     for (label, v) in [
                         ("Flat", [0.; 5]),
@@ -74,7 +74,7 @@ impl Player {
                         ("Voice", [-3., 0., 3., 4., 1.]),
                         ("Bright", [0., -1., 0., 3., 5.]),
                     ] {
-                        if ui.button(label).clicked() {
+                        if ui.button(tr(label)).clicked() {
                             gains = v
                         }
                     }

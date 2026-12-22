@@ -1,0 +1,416 @@
+Interface language|Idioma de la interfaz
+Home|Inicio
+Queue|Cola
+Search|Buscar
+Explore|Explorar
+Liked|Me gusta
+Playlists|Listas
+All|Todo
+Songs|Canciones
+Channels|Canales
+Albums|Álbumes
+Artists|Artistas
+Videos|Vídeos
+Search or paste a YouTube URL|Busca o pega una URL de YouTube
+Open URL|Abrir URL
+Cancel loading|Cancelar carga
+Connecting...|Conectando...
+Google account|Cuenta de Google
+Customize|Personalizar
+Song details|Detalles de la canción
+Loading audio… Playback starts automatically.|Cargando audio… La reproducción comenzará automáticamente.
+Previous|Anterior
+Next|Siguiente
+Play|Reproducir
+Pause|Pausar
+Shuffle|Aleatorio
+Repeat off|Sin repetición
+Repeat all|Repetir todo
+Repeat one|Repetir canción
+Like|Me gusta
+Dislike|No me gusta
+Remove rating|Quitar valoración
+Remove like|Quitar Me gusta
+Like on YouTube|Me gusta en YouTube
+Requires a YouTube track and no pending update|Requiere una canción de YouTube y que no haya cambios pendientes
+Hide artwork background|Ocultar portada de fondo
+Use current artwork as background|Usar la portada actual como fondo
+Show video|Mostrar vídeo
+Hide video|Ocultar vídeo
+Disable crossfade|Desactivar fundido
+Enable crossfade|Activar fundido
+Equalizer|Ecualizador
+Volume down|Bajar volumen
+Volume up|Subir volumen
+Copy URL|Copiar URL
+Search Playlists|Buscar listas
+Filter my playlists|Filtrar mis listas
+Open Playlists to load your library|Abre Listas para cargar tu biblioteca
+No matching playlists|No hay listas que coincidan
+Pin playlist|Fijar lista
+Unpin playlist|Desfijar lista
+Edit YouTube playlist|Editar lista de YouTube
+New private YouTube playlist|Nueva lista privada de YouTube
+Create|Crear
+Clear queue|Vaciar cola
+Keep the current song until it ends, then remove it too|Mantener la canción actual hasta que termine y después quitarla
+Back|Volver
+Add all to queue|Añadir todo a la cola
+Refresh|Actualizar
+Discover unheard songs only|Solo canciones que aún no he escuchado
+Skips songs you already played (Last.fm)|Omite canciones ya escuchadas (Last.fm)
+Search this channel|Buscar en este canal
+Clear|Limpiar
+Remove|Quitar
+Remove from this playlist|Quitar de esta lista
+Your music|Tu música
+Play all|Reproducir todo
+Suggestions|Sugerencias
+Add songs to get suggestions|Añade canciones para recibir sugerencias
+Play next|Reproducir a continuación
+View lyrics|Ver letra
+Download MP3|Descargar MP3
+Download MP4|Descargar MP4
+Discovery: only unheard songs|Descubrir solo canciones nuevas
+Start radio|Iniciar radio
+Open channel|Abrir canal
+Save to playlist|Guardar en lista
++ New private playlist|+ Nueva lista privada
+Open in YouTube|Abrir en YouTube
+Search songs or open a playlist|Busca canciones o abre una lista
+tracks|canciones
+Searching channel…|Buscando en el canal…
+No matching songs or videos|No hay canciones ni vídeos que coincidan
+General settings|Ajustes generales
+Privacy|Privacidad
+Hide account name on main screen|Ocultar el nombre de la cuenta en la pantalla principal
+Windows media controls and Now Playing|Controles multimedia y reproducción actual de Windows
+Playback|Reproducción
+Preload previous and next tracks|Precargar la canción anterior y la siguiente
+Crossfade audio|Fundido entre canciones
+Crossfade duration|Duración del fundido
+Downloads|Descargas
+Download folder:|Carpeta de descargas:
+Choose folder...|Elegir carpeta...
+Requires yt-dlp.exe and ffmpeg.exe in PATH.|Requiere yt-dlp y FFmpeg disponibles.
+Interface|Interfaz
+Settings text size|Tamaño del texto de los ajustes
+Default|Predeterminado
+Background|Fondo
+Buttons|Botones
+Widgets|Controles
+Icons|Iconos
+Text|Texto
+Window|Ventana
+Lists|Listas
+Menu|Menú
+Panels|Paneles
+Video|Vídeo
+Stickers|Pegatinas
+Themes|Temas
+Updates|Actualizaciones
+Up|Subir
+Down|Bajar
+Add sticker...|Añadir pegatina...
+Browse...|Examinar...
+Apply and save|Aplicar y guardar
+Reset to theme defaults|Restaurar valores del tema
+Discard saved theme changes?|¿Descartar los cambios guardados del tema?
+Confirm reset|Confirmar restauración
+Cancel|Cancelar
+Choose custom button image...|Elegir imagen de botón...
+Insets crop the available area by a percentage of the window. Media stretches to fill the rest.|Los márgenes recortan un porcentaje de la ventana. El contenido ocupa el resto.
+New theme name|Nombre del tema
+New theme|Nuevo tema
+Load theme|Cargar tema
+Export theme|Exportar tema
+Back / Add all to queue / Refresh|Volver / Añadir todo a la cola / Actualizar
+Video size and position are shared across all themes.|El tamaño y la posición del vídeo se comparten entre todos los temas.
+Resolution|Resolución
+Bring video back to main window|Devolver el vídeo a la ventana principal
+Show stickers|Mostrar pegatinas
+Tint|Tinte
+Opacity|Opacidad
+Confirm delete|Confirmar eliminación
+Delete|Eliminar
+Automatic updates|Actualizaciones automáticas
+Check for updates on startup and every six hours|Buscar actualizaciones al iniciar y cada seis horas
+Download and install on exit updates automatically|Descargar e instalar actualizaciones automáticamente al salir
+Repository|Repositorio
+Check now|Buscar ahora
+Download and install on exit|Descargar e instalar al salir
+Retry|Reintentar
+Verifying installation…|Verificando instalación…
+Restarting 888Player…|Reiniciando 888Player…
+Checking playback tools…|Comprobando herramientas de reproducción…
+Missing tools install automatically via WinGet and PyPI. Windows may request permission.|WinGet y PyPI instalarán las herramientas necesarias. Windows puede pedir permiso.
+Exit|Salir
+Playback tools|Herramientas de reproducción
+Retry video|Reintentar vídeo
++ New YT playlist|+ Nueva lista de YouTube
+Remember new sign-ins on this PC|Recordar nuevos inicios de sesión en este equipo
+Sign in with Google|Iniciar sesión con Google
+A Google sign-in window opens. Log in and it closes by itself once connected.|Se abrirá una ventana de Google que se cerrará automáticamente al iniciar sesión.
+Enter this code on Google's verification page.|Introduce este código en la página de verificación de Google.
+Copy code|Copiar código
+Open browser|Abrir navegador
+Waiting for approval. Verification is automatic.|Esperando aprobación. La verificación es automática.
+Connecting to Google...|Conectando con Google...
+Finishing your library update...|Terminando de actualizar tu biblioteca...
+Refresh playlists|Actualizar listas
+Liked videos|Vídeos que me gustan
+Sign out|Cerrar sesión
+Sign in again with Google|Volver a iniciar sesión con Google
+Saved on this PC|Guardado en este equipo
+Reconnect last account on startup|Reconectar la última cuenta al iniciar
+Forget|Olvidar
+Import 888Player OAuth|Importar OAuth de 888Player
+Use a JSON file or the OAuth section below on Linux.|En Linux usa un archivo JSON o la sección OAuth de abajo.
+Choose another cookies JSON...|Elegir otro JSON de cookies...
+Reload cookies|Recargar cookies
+Sign in to Google in a dedicated window. No OAuth setup needed.|Inicia sesión con Google en una ventana aparte. No necesitas configurar OAuth.
+A Google sign-in window will open. Log in to YouTube Music, then close that window to connect.|Se abrirá una ventana de Google. Inicia sesión en YouTube Music y cierra la ventana para conectar.
+Or paste your YouTube Music cookie|O pega tu cookie de YouTube Music
+No browser closing needed. In YouTube Music press F12, go to Network, reload, click any request and copy the Cookie header value.|Sin cerrar el navegador, pulsa F12 en YouTube Music, abre Red, recarga la página, selecciona una solicitud y copia el valor de la cabecera Cookie.
+Connect with this cookie|Conectar con esta cookie
+Permanent session (OAuth)|Sesión permanente (OAuth)
+Use a TV and limited-input OAuth client for code sign-in.|Usa un cliente OAuth para televisores y dispositivos de entrada limitada para acceder por código.
+Client ID|ID de cliente
+Client secret|Secreto del cliente
+Get code|Obtener código
+Last.fm scrobbling...|Registro de escuchas en Last.fm...
+Last.fm scrobbling|Registro de escuchas en Last.fm
+Name|Nombre
+Replace description (empty clears it)|Reemplazar descripción (en blanco para borrarla)
+Could not read the current privacy from YouTube.|No se pudo consultar la privacidad en YouTube.
+Choose square JPG or PNG|Elegir JPG o PNG cuadrado
+Clear selection|Borrar selección
+Change cover in 888Player|Cambiar portada en 888Player
+Use the pencil on the cover in the private YouTube window, then close it to refresh.|Usa el lápiz de la portada en la ventana privada de YouTube y ciérrala para actualizar.
+Changes are saved directly to YouTube.|Los cambios se guardan directamente en YouTube.
+Save to YouTube|Guardar en YouTube
+Private|Privada
+Public|Pública
+Unlisted|Oculta
+Open Last.fm · web sign-in|Abrir Last.fm · Acceso web
+Use Last.fm without API keys. Separate from scrobbling.|Usa Last.fm sin claves API. El registro de escuchas funciona por separado.
+Export cache|Exportar caché
+Scrobble plays to Last.fm|Enviar escuchas a Last.fm
+Send queued now|Enviar pendientes ahora
+Unlink|Desvincular
+Use existing 888Player Last.fm settings|Usar ajustes de Last.fm guardados en 888Player
+Website sign-in opens Last.fm. Scrobbling requires authorization for 888Player.|El acceso web abre Last.fm. Para enviar escuchas debes autorizar a 888Player.
+API key|Clave de API
+Secret|Secreto
+Application credentials|Credenciales de la aplicación
+Load cache|Cargar caché
+Track|Pista
+Artist|Artista
+Album|Álbum
+Save metadata|Guardar metadatos
+Listening history & metadata|Historial de escucha y metadatos
+Save|Guardar
+Local folder|Carpeta local
+Play history|Historial
+Log plays|Registrar escuchas
+Scrobble|Enviar escuchas
+Metadata|Metadatos
+JSON cache|Caché JSON
+Uncheck both boxes in a row to stop saving it. Existing files are kept.|Desmarca ambas casillas de una fila para dejar de guardarla. Se conservan los archivos existentes.
+Last.fm network features wait until you connect an account.|Conecta una cuenta para usar los servicios en línea de Last.fm.
+By default, plays count after half the song or 4 minutes, whichever comes first. Tracks of 30 seconds or less are skipped.|Se registra una escucha tras media canción o 4 minutos, lo que ocurra primero. Se omiten pistas de 30 segundos o menos.
+Choose folder…|Elegir carpeta…
+Default folder|Carpeta predeterminada
+Open folder|Abrir carpeta
+plays.jsonl · lastfm-cache.json · Plain text. Use a separate folder per listener.|plays.jsonl · lastfm-cache.json · Texto sin cifrar. Usa una carpeta por usuario.
+Scrobbles require artist and title. The Last.fm cache is stored by 888Player, not uploaded as a file.|Para enviar escuchas se requieren artista y título. 888Player guarda la caché de Last.fm localmente.
+Copy missing Last.fm cache entries to local folder|Copiar las entradas que faltan de la caché de Last.fm a la carpeta local
+Cancel import|Cancelar importación
+Import Last.fm history into local log|Importar historial de Last.fm al registro local
+Mode|Modo
+Second color|Segundo color
+Gradient direction|Dirección del degradado
+Image or GIF|Imagen o GIF
+Video file|Archivo de vídeo
+Background overlay|Capa sobre el fondo
+Button size|Tamaño del botón
+Button shape|Forma del botón
+Shape PNG|Forma en PNG
+Use shapes|Usar formas
+Hover|Al pasar el cursor
+Text and icons|Texto e iconos
+Border width|Grosor del borde
+Border color|Color del borde
+Corner radius|Radio de las esquinas
+Spacing|Espaciado
+Player controls background|Fondo de los controles de reproducción
+Title|Título
+Show current song before window title|Mostrar la canción antes del título de la ventana
+Width|Ancho
+Height|Alto
+Transparency|Transparencia
+Always on top|Siempre encima
+Base theme|Tema base
+Custom title bar|Barra de título personalizada
+Hide console|Ocultar consola
+Font family|Familia tipográfica
+Font file|Archivo de fuente
+Heading size|Tamaño del encabezado
+List text size|Tamaño del texto de la lista
+Small text size|Tamaño del texto pequeño
+Title color|Color del título
+Subtitle color|Color del subtítulo
+List text|Texto de la lista
+Accent|Color de énfasis
+Icon font size|Tamaño de iconos
+Row hover|Fila bajo el cursor
+Playing track background|Fondo de la canción actual
+Playing track title|Título de la canción actual
+Minimize icon color|Color de minimizar
+Maximize icon color|Color de maximizar
+Fullscreen icon color|Color de pantalla completa
+Close icon color|Color de cerrar
+Playlist buttons and track count (pt)|Botones de lista y contador de canciones (pt)
+Row height|Altura de fila
+Show thumbnails|Mostrar miniaturas
+Thumbnail size|Tamaño de miniatura
+Track scale|Escala de canción
+Underline titles|Subrayar títulos
+Row text background|Fondo del texto de fila
+Batch size|Tamaño de lote
+Continue with recommendations|Continuar con recomendaciones
+Recommendations|Recomendaciones
+Animated controls and panels|Controles y paneles animados
+Playlist view|Vista de listas
+Search field|Buscador
+Volume slider|Control de volumen
+Progress slider|Barra de progreso
+Border|Borde
+Thumb|Deslizador
+Selection|Selección
+Active|Activo
+Active background|Fondo activo
+Active text|Texto activo
+Top bar|Barra superior
+Sidebar|Barra lateral
+Playlist sidebar|Barra lateral de listas
+Player|Reproductor
+Progress|Progreso
+Volume|Volumen
+Sidebar order|Orden de la barra lateral
+Section backgrounds|Fondos de secciones
+Menu buttons|Botones de menú
+Sticker blur|Desenfoque de pegatinas
+Image file|Archivo de imagen
+Horizontal offset|Desplazamiento horizontal
+Vertical offset|Desplazamiento vertical
+Keep video on top|Mantener vídeo encima
+Video background|Fondo del vídeo
+Frame rate|Fotogramas por segundo
+Video width|Ancho del vídeo
+Video height|Alto del vídeo
+Volume step (%)|Paso de volumen (%)
+Text only (hide button backgrounds)|Solo texto (ocultar fondos de botones)
+Application icon|Icono de la aplicación
+Open playlist|Abrir lista
+Title bar color|Color de la barra de título
+Title text color|Color del texto del título
+Top inset (%)|Margen superior (%)
+Bottom inset (%)|Margen inferior (%)
+Left inset (%)|Margen izquierdo (%)
+Right inset (%)|Margen derecho (%)
+Window title|Título de ventana
+Video title|Título de vídeo
+Collection links|Enlaces de colecciones
+Playing track|Canción actual
+Progress times|Tiempos de reproducción
+Controls|Controles
+Song duration|Duración de la canción
+Sidebar playlists|Listas laterales
+Playlist heading|Encabezado de lista
+items|elementos
+For you|Para ti
+Collections|Colecciones
+Recommended playlists|Listas recomendadas
+Liked songs|Canciones que me gustan
+Channel|Canal
+Playlist|Lista
+No results|Sin resultados
+No new suggestions found|No hay nuevas sugerencias
+Finish sign-in first|Termina de iniciar sesión primero
+Wait for the current update to finish|Espera a que termine la actualización actual
+Wait for the playlist to finish loading|Espera a que termine de cargar la lista
+Cannot reorder this playlist. Reload it and check edit access.|No se puede reordenar la lista. Recárgala y comprueba los permisos de edición.
+Saving playlist order on YouTube…|Guardando el orden de la lista en YouTube…
+FFmpeg could not read the audio stream|FFmpeg no pudo leer el audio
+The stream returned no audio samples|La fuente no proporcionó audio
+Audio stream stalled|La transmisión de audio se ha interrumpido
+Audio lookup timed out|Se agotó el tiempo de espera al buscar el audio
+Inherit|Heredar
+Solid color|Color sólido
+Gradient|Degradado
+Image / GIF|Imagen / GIF
+Rounded|Redondeado
+Square|Cuadrado
+Circle|Círculo
+Dark|Oscuro
+Light|Claro
+Flat|Plano
+Bass|Graves
+Voice|Voz
+Bright|Brillante
+Current version|Versión actual
+Checking for updates...|Buscando actualizaciones...
+Downloading update...|Descargando actualización...
+JSON file|Archivo JSON
+Browser|Navegador
+Recently liked|Me gusta recientes
+Based on your likes|Según tus gustos
+From YouTube Music|De YouTube Music
+Subscribers|Suscriptores
+Uploaded|Fecha de publicación
+Views|Visualizaciones
+Likes|Me gusta
+Comments|Comentarios
+Not linked|Sin vincular
+queued|pendientes
+Sign in on Last.fm|Iniciar sesión en Last.fm
+Create Last.fm API account|Crear cuenta de API de Last.fm
+1) Connect (opens browser)|1) Conectar (abre el navegador)
+2) I allowed it|2) Ya he dado permiso
+plays|reproducciones
+Allow access in the browser, then click I allowed it.|Autoriza el acceso en el navegador y pulsa «Ya he dado permiso».
+Connected|Conectado
+Unlinked|Desvinculado
+Scrobbled|Escucha registrada
+Settings imported|Ajustes importados
+Could not read settings|No se pudieron leer los ajustes
+No recognized songs or counts|No se reconocieron canciones ni recuentos
+Metadata saving is off|El guardado de metadatos está desactivado
+Song cache saved|Caché de canciones guardada
+No lyrics found for this track.|No se encontró la letra de esta canción.
+Video decoder failed. Retry or select a different track.|Falló el decodificador de vídeo. Reintenta o elige otra canción.
+Video loading timed out|Se agotó el tiempo de carga del vídeo
+Audio only|Solo audio
+Cannot reach YouTube Music|No se puede conectar con YouTube Music
+YouTube Music session expired|La sesión de YouTube Music ha caducado
+Manage access at Google|Gestionar acceso en Google
+Enable YouTube API|Activar la API de YouTube
+Create OAuth client|Crear cliente OAuth
+Open playlist on YouTube|Abrir lista en YouTube
+888Player Last.fm cache|Caché de Last.fm de 888Player
+Show Now Playing on Last.fm|Mostrar la canción actual en Last.fm
+Log locally as soon as playback starts|Registrar localmente al iniciar la reproducción
+Include video ID or local file path in play log|Incluir el ID del vídeo o la ruta del archivo local en el historial
+888Player checks GitHub releases shortly after launch and every six hours.|888Player busca nuevas versiones en GitHub al iniciar y cada seis horas.
+Get App Installer (WinGet)|Obtener el Instalador de aplicaciones (WinGet)
+Installing|Instalando
+Retrying playback…|Reintentando la reproducción…
+Video settings|Ajustes de vídeo
+Lyrics|Letra
+Follow|Seguir
+Offset|Desfase
+Dislikes|No me gusta
+Dislikes (estimated)|No me gusta (estimación)
+Check Return YouTube Dislike|Consultar Return YouTube Dislike
+Sends this video ID to returnyoutubedislikeapi.com for an unofficial estimate|Envía el ID del vídeo a returnyoutubedislikeapi.com para obtener una estimación no oficial

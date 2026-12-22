@@ -11,6 +11,8 @@ pub struct Video {
     recycle: Option<SyncSender<Vec<u8>>>,
     next: Option<(f32, Vec<u8>)>,
     texture: Option<TextureHandle>,
+    nv12: bool,
+    pixels: Option<std::sync::Arc<Vec<u8>>>,
     started: Option<Instant>,
     status: String,
     size: [usize; 2],
@@ -116,7 +118,11 @@ impl Video {
         let limit = theme.num("video_panel", "fps", 60.).clamp(1., 60.);
         let fps = streams::source_fps(&self.url, &self.source).unwrap_or(limit).min(limit);
         self.fps = fps;
-        let filter = format!("fps={fps},scale={w}:{h}:flags=fast_bilinear,setsar=1");
+        self.nv12 = gpu::available() && w%2==0 && h%2==0;
+        let (fmt,bytes,colors) = if self.nv12 {
+            ("nv12",w*h*3/2,":out_range=tv:out_color_matrix=bt601")
+        } else { ("rgb24",w*h*3,"") };
+        let filter = format!("fps={fps},scale={w}:{h}:flags=fast_bilinear{colors},setsar=1");
         self.size = [w, h];
         self.started = Some(start);
         self.waiting = Some(Instant::now());
@@ -157,7 +163,7 @@ impl Video {
                 "-vf",
                 &filter,
                 "-pix_fmt",
-                "rgb24",
+                fmt,
                 "-threads",
                 "1",
                 "-f",
@@ -176,7 +182,7 @@ impl Video {
             }
         };
         let mut pipe = child.stdout.take().unwrap();
-        let (tx, rx) = sync_channel(3);
+        let (tx, rx) = sync_channel(if w*h>1920*1080 {1} else {2});
         // A fresh return channel per decoder keeps buffers tied to its resolution.
         let (recycle, free) = sync_channel(1);
         self.recycle = Some(recycle);
@@ -184,7 +190,7 @@ impl Video {
         self.child = Some(child);
         std::thread::spawn(move || {
             for i in 0u64.. {
-                let mut buf = free.try_recv().unwrap_or_else(|_| vec![0u8; w * h * 3]);
+                let mut buf = free.try_recv().unwrap_or_else(|_| vec![0u8; bytes]);
                 if pipe.read_exact(&mut buf).is_err() {
                     break;
                 }
@@ -241,6 +247,11 @@ impl Video {
                 Err(e) => self.failed(e),
             }
         }
+        if self.nv12 && !gpu::available() {
+            self.stop();
+            self.pixels = None;
+            self.nv12 = false;
+        }
         if self.started.is_none() && !self.source.is_empty() {
             if let Some(t) = start {
                 self.decode(t, position, theme)
@@ -248,6 +259,12 @@ impl Video {
         }
         if let Some(buf) = self.due(position) {
             self.waiting = None;
+            if self.nv12 {
+                self.texture = None;
+                if let Some(old) = self.pixels.replace(std::sync::Arc::new(buf))
+                    .and_then(std::sync::Arc::into_inner) { self.recycle_frame(old); }
+            } else {
+            self.pixels = None;
             let [w,h] = self.display.unwrap_or(self.size);
             self.sampling.configure(self.size, ((w as u64) << 32) | h as u64);
             let frame = self.sampling.image(|i| {
@@ -259,6 +276,7 @@ impl Video {
                 tex.set(frame, TextureOptions::LINEAR)
             } else {
                 self.texture = Some(ctx.load_texture("video", frame, TextureOptions::LINEAR))
+            }
             }
         }
         if let Some(exit) = self
@@ -462,7 +480,9 @@ impl Player {
                     if px.x >= 120. && px.y >= 90. {
                         v.display = Some([px.x.ceil() as usize,px.y.ceil() as usize]);
                     }
-                    if let Some(tex) = &v.texture {
+                    if let Some(data) = &v.pixels {
+                        gpu::paint(ui.painter(),rect,1,v.size,data.clone());
+                    } else if let Some(tex) = &v.texture {
                         ui.painter().image(
                             tex.id(),
                             rect,
@@ -485,8 +505,8 @@ impl Player {
                         });
                     }
                     if !v.status.is_empty() {
-                        ui.label(&v.status);
-                        if v.status != "Audio only" && self.theme.action_button(ui, "Retry video").clicked() {
+                        ui.label(crate::tr(&v.status));
+                        if v.status != "Audio only" && self.theme.action_button(ui, crate::tr("Retry video")).clicked() {
                             streams::forget(&track.url);
                             v.prepare_at(&track.url, height)
                         }
@@ -553,6 +573,6 @@ impl Player {
 #[cfg(test)]
 impl Video {
     pub fn has_frame(&self) -> bool {
-        self.texture.is_some()
+        self.texture.is_some() || self.pixels.is_some()
     }
 }

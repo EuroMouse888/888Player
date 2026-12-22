@@ -55,14 +55,14 @@ pub fn options(ui: &mut Ui, settings: &mut settings::Settings, theme: &theme::Th
     let mut opacity = data["artwork_by_theme"][&theme.name]["art_opacity"].as_f64().unwrap_or(0.07);
     let mut rgb = tint(data, theme).to_array()[..3].try_into().unwrap();
     let mut changed = ui
-        .checkbox(&mut enabled, "Use current artwork as background")
+        .checkbox(&mut enabled, crate::tr("Use current artwork as background"))
         .changed();
     if enabled {
         ui.horizontal(|ui| {
-            ui.label("Tint");
+            ui.label(crate::tr("Tint"));
             changed |= ui.color_edit_button_srgb(&mut rgb).changed();
             changed |= ui
-                .add(Slider::new(&mut opacity, 0.0..=1.0).text("Opacity"))
+                .add(Slider::new(&mut opacity, 0.0..=1.0).text(crate::tr("Opacity")))
                 .changed();
         });
     }

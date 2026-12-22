@@ -1,6 +1,6 @@
 [package]
 name="player888"
-version="1.0.7"
+version="1.0.8"
 edition="2021"
 description="888Player - a YouTube Music desktop player for Windows"
 license="GPL-3.0-only"

@@ -67,7 +67,7 @@ impl Session {
 }
 impl Player {
     pub(super) fn media_pause(&mut self) {
-        if !self.starting() && self.start.is_some() {
+        if (!self.starting() && self.start.is_some()) || (self.offset > 0. && self.retry_audio.is_some()) {
             streams::trace("windows_pause");
             self.pause();
         }

@@ -148,7 +148,7 @@ pub mod setup {
     }
     impl Setup {
         pub fn button(&mut self, ui: &mut Ui) {
-            if ui.button("Playback tools").clicked() {
+            if ui.button(crate::tr("Playback tools")).clicked() {
                 self.checked = false;
                 self.open = true;
             }
