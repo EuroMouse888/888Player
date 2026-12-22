@@ -24,8 +24,7 @@ jobs:
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must match v$version" }
           $private = git ls-files | Where-Object {
             $_ -cne 'src/default-theme.json' -and
-            $_ -notmatch '^docs/themes/[^/]+\.png$' -and
-            $_ -match '(\.(jsonl?|dat|sqlite|db)$|(^|/)(themes|cache|config|EBWebView|dist)/|cookies.*\.txt$)'
+            $_ -match '(\.(jsonl?|dat|sqlite.*|db|log|bak|key|pem|exe|zip)$|(^|/)(themes|cache|config|EBWebView|dist|profiles|runtime|SignInWeb|LastFmWeb|History|Downloads)/|cookies.*\.txt$|(^|/)(Cookies|\.env.*)$|^assets/\d+\.gif$|^docs/.*\.gif$)'
           }
           if ($private) { throw "Unexpected profile, theme or distribution files" }
           foreach ($script in 'tools/stream_worker.py', 'tools/session_stream.py') {
@@ -40,9 +39,14 @@ jobs:
       - name: Run tests
         run: cargo test --locked --features distribution -- --test-threads=1
       - name: Build release
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
-        run: cargo build --target x86_64-pc-windows-msvc --locked --release --features distribution
+        shell: pwsh
+        run: |
+          $env:CARGO_ENCODED_RUSTFLAGS = @(
+            '-C', 'target-feature=+crt-static', '-C', 'strip=symbols',
+            "--remap-path-prefix=$env:USERPROFILE=build",
+            "--remap-path-prefix=$env:GITHUB_WORKSPACE=source"
+          ) -join [char]31
+          cargo build --target x86_64-pc-windows-msvc --locked --release --features distribution
       - name: Package portable release
         shell: pwsh
         run: |

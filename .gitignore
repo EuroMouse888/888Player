@@ -2,6 +2,16 @@
 /target/
 /dist/*
 /release/
+# Local recordings and screenshots may show private libraries or profiles.
+/assets/[0-9]*.gif
+/assets/[0-9]*.jpg
+/docs/*.gif
+/docs/themes/
+/profiles/
+/runtime/
+/SignInWeb/
+/updates/
+*.lock.tmp
 *.exe
 *.dll
 *.pdb

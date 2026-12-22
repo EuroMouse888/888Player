@@ -11,10 +11,6 @@
 </p>
 
 <p align="center">
-  <img src="assets/1.gif" width="100%" alt="888Player in action on Windows">
-</p>
-
-<p align="center">
   <a href="#find-music">Discover</a> · <a href="#queue-and-playlists">Playlists</a> · <a href="#sound-and-video">Sound &amp; video</a> · <a href="#make-it-yours">Customization</a> · <a href="#lyrics-and-song-details">Lyrics</a> · <a href="#lastfm-and-local-history">Last.fm</a> · <a href="#accounts-and-privacy">Accounts</a>
 </p>
 
@@ -119,8 +115,6 @@ With **video playing and an animated GIF theme active**, Task Manager showed **3
 2. Open **Queue** and drag a row to its new position. Drag near the top or bottom to scroll. Moving the playing song keeps it playing.
 3. Remove individual entries or clear the queue to stop playback. Duplicate entries can be moved independently.
 
-![Songs entering the queue in Obsidan](docs/queue.gif)
-
 ### Edit a YouTube playlist
 
 Sign in, open **Playlists** and right-click a playlist card or its sidebar entry. Choose **Edit YouTube playlist**. YouTube decides which playlists your account can edit.
@@ -146,11 +140,7 @@ Sign in, open **Playlists** and right-click a playlist card or its sidebar entry
 
 ## Make it yours
 
-Start with a [built-in theme](#themes), then open **Customize**. Try changing just the buttons and typography first, or rebuild the whole layout as in this example.
-
-<p align="center">
-  <img src="assets/2.gif" width="100%" alt="A custom 888Player layout with personalized artwork, controls and styling">
-</p>
+Start with a [built-in theme](#themes), then open **Customize**. Try changing the buttons and typography first, or rebuild the whole layout.
 
 | Area | Controls |
 | --- | --- |
@@ -167,10 +157,6 @@ Start with a [built-in theme](#themes), then open **Customize**. Try changing ju
 ### Use current artwork as background
 
 Enable **Use current artwork as background** to let each song supply the background. The player loads the YouTube thumbnail or a frame from local media, crops padded edges and fills the window while preserving the aspect ratio. The previous image fades into the next one.
-
-<p align="center">
-  <img src="assets/3.gif" width="100%" alt="The player background changing with the current song’s artwork">
-</p>
 
 Adjust **Tint** and **Opacity** for each theme separately. A darker tint helps keep light text readable over bright covers.
 
@@ -217,15 +203,7 @@ The default theme is **Obsidan**. Your custom font overrides the preset. The pla
 | Carbon | Arial Bold | Merlot | Palatino Linotype |
 | Blueprint | Consolas | Matcha | Candara |
 
-Choose from nine presets. Click any preview to see it at full size. Fjord, Frutiger Aero, Mirage and Orbit include animated backgrounds.
-
-| Fjord | Frutiger Aero | Mirage |
-| :---: | :---: | :---: |
-| [![Fjord](docs/themes/fjord.png)](docs/themes/fjord.png) | [![Frutiger Aero](docs/themes/frutiger-aero.png)](docs/themes/frutiger-aero.png) | [![Mirage](docs/themes/mirage.png)](docs/themes/mirage.png) |
-| **Orbit** | **Carbon** | **Matcha** |
-| [![Orbit](docs/themes/orbit.png)](docs/themes/orbit.png) | [![Carbon](docs/themes/carbon.png)](docs/themes/carbon.png) | [![Matcha](docs/themes/matcha.png)](docs/themes/matcha.png) |
-| **White** | **Blueprint** | **Merlot** |
-| [![White](docs/themes/white.png)](docs/themes/white.png) | [![Blueprint](docs/themes/blueprint.png)](docs/themes/blueprint.png) | [![Merlot](docs/themes/merlot.png)](docs/themes/merlot.png) |
+Choose from nine presets. Fjord, Frutiger Aero, Mirage and Orbit include animated backgrounds.
 
 ## First launch
 
