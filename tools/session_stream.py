@@ -26,7 +26,7 @@ def main():
         with yt_dlp.YoutubeDL(options) as client:
             apply_session(client.cookiejar, sys.stdin.buffer.read().decode("utf-8"))
             info = client.extract_info(sys.argv[1], download=False)
-            formats = [{k: f.get(k) for k in ("url", "height", "vcodec", "has_drm", "protocol")}
+            formats = [{k: f.get(k) for k in ("url", "height", "fps", "vcodec", "acodec", "has_drm", "protocol")}
                        for f in info.get("formats", [])]
             print(json.dumps({"url": info.get("url"), "formats": formats}))
     except Exception as exc:

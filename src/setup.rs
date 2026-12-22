@@ -83,7 +83,10 @@ fn missing() -> Vec<&'static str> {
     if !python() {
         items.push("Python 3.12");
     }
-    if !works("python", &["-P", "-c", "import yt_dlp, yt_dlp_ejs"]) {
+    if !works("curl", &["--version"]) {
+        items.push("curl");
+    }
+    if !works("python", &["-I", "-c", "import yt_dlp, yt_dlp_ejs"]) {
         items.push("Python yt-dlp module");
     }
     items
@@ -129,6 +132,7 @@ fn install(items: &[&str], progress: impl Fn(&str)) -> Result<(), String> {
         ("WebView2", "Microsoft.EdgeWebView2Runtime"),
         ("FFmpeg + ffprobe", "Gyan.FFmpeg"),
         ("Deno", "DenoLand.Deno"),
+        ("curl", "cURL.cURL"),
         ("Python 3.12", "Python.Python.3.12"),
     ] {
         if items.contains(&name) {
@@ -176,6 +180,7 @@ fn install(items: &[&str], progress: impl Fn(&str)) -> Result<(), String> {
                     "--upgrade",
                     "--force-reinstall",
                     "yt-dlp[default]",
+                    "yt-dlp-ejs",
                 ])
                 .output()
                 .is_ok_and(|o| o.status.success())

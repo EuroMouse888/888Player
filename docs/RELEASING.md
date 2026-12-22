@@ -8,12 +8,13 @@ outside Git. Check the staged changes before creating a public commit.
 cargo test --locked --features distribution -- --test-threads=1
 git diff --cached --stat
 git diff --cached --check
-git commit -m "Release v1.0.5"
-git tag v1.0.5
-git push --atomic origin HEAD:main refs/tags/v1.0.5
+$version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+git commit -m "Release v$version"
+git tag -a "v$version" -m "888Player v$version"
+git push --atomic origin HEAD:refs/heads/main "refs/tags/v$version"
 ```
 
-Replace the example version with the new Cargo version. GitHub Actions builds
+These commands assume a new, unused tag. GitHub Actions builds
 the tagged source on Windows. The standalone executable is required by the
 updater. The ZIP contains only the executable, LICENSE and installation guide.
 Check both assets on GitHub Releases. Retry a failed job from Actions → Release.

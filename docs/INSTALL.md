@@ -10,8 +10,8 @@ On startup, 888Player checks the required tools and automatically installs missi
 <summary>Runtime dependencies and troubleshooting</summary>
 
 - FFmpeg and ffprobe handle audio, video, downloads and media inspection.
-- yt-dlp and Deno resolve YouTube streams. Python 3.11+ with the yt-dlp module supports streams requiring authentication.
-- WebView2 handles integrated sign-in. Windows supplies curl.exe.
+- yt-dlp and Deno resolve YouTube streams. Setup uses Python 3.11+ and installs yt-dlp and yt-dlp-ejs in a private environment if needed.
+- WebView2 handles integrated sign-in. Setup installs curl via WinGet if Windows does not provide it.
 - If WinGet is missing, install [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1) and select **Retry**.
 
 </details>

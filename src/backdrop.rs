@@ -6,6 +6,7 @@ pub struct Backdrop {
     previous: Option<TextureHandle>,
     incoming: Option<Receiver<Option<ColorImage>>>,
     began: Option<Instant>,
+    opaque: bool,
 }
 fn original_art(link:&str)->Option<String> {
     let mut url=url::Url::parse(link).ok()?;
@@ -75,6 +76,11 @@ pub fn options(ui: &mut Ui, settings: &mut settings::Settings, theme: &theme::Th
     }
 }
 impl Backdrop {
+    pub fn covers_theme(&self, data: &Value, current: Option<&Track>) -> bool {
+        data["art_background"] == true && self.opaque && self.texture.is_some()
+            && current.is_some_and(|t| t.url == self.url)
+            && self.began.is_some_and(|t| t.elapsed() >= Duration::from_millis(1400))
+    }
     pub fn visible(&self) -> bool {
         self.texture.is_some() || self.previous.is_some()
     }
@@ -101,6 +107,7 @@ impl Backdrop {
         if let Some(img) = self.incoming.as_ref().and_then(|r| r.try_recv().ok()) {
             self.incoming = None;
             self.previous = self.texture.take();
+            self.opaque = img.as_ref().is_some_and(|im| im.pixels.iter().all(|p| p.a() == 255));
             self.texture = img.map(|img| ctx.load_texture("artwork", img, TextureOptions::LINEAR));
             self.began = Some(Instant::now());
         }
@@ -113,7 +120,7 @@ impl Backdrop {
             .unwrap_or(1.);
         let f = t * t * (3. - 2. * t);
         if t < 1. {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            repaint_in(ctx, Duration::from_millis(16));
         } else {
             self.previous = None;
         }

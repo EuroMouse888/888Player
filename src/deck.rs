@@ -11,22 +11,22 @@ pub struct Deck {
     pub shuffle_target: Option<usize>,
 }
 impl Deck {
-    fn warm(&mut self, urls: &[String], rate: u32) {
-        self.pending.retain(|url, _| urls.contains(url));
-        self.ready.retain(|url, _| urls.contains(url));
-        for url in urls {
+    fn warm(&mut self, urls: &[&str], rate: u32) {
+        self.pending.retain(|url, _| urls.contains(&url.as_str()));
+        self.ready.retain(|url, _| urls.contains(&url.as_str()));
+        for &url in urls {
             if self.ready.contains_key(url) {
                 continue;
             }
             if let Some(rx) = self.pending.get(url) {
                 if let Ok(p) = rx.try_recv() {
-                    self.ready.insert(url.clone(), p);
+                    self.ready.insert(url.to_owned(), p);
                 }
                 continue;
             }
             let (tx, rx) = channel();
-            self.pending.insert(url.clone(), rx);
-            let url = url.clone();
+            self.pending.insert(url.to_owned(), rx);
+            let url = url.to_owned();
             std::thread::spawn(move || {
                 if let Ok(source) = streams::lookup(&url, 0) {
                     if let Ok(p) = Prepared::new(source, 0., rate) {
@@ -133,14 +133,19 @@ impl Player {
         } else {
             self.deck.shuffle_target = None
         }
-        let mut urls = Vec::new();
-        for i in [self.index.checked_sub(1), Some(self.index + 1), next]
+        let mut urls = [""; 3];
+        let mut count = 0;
+        for i in [next, self.index.checked_sub(1), Some(self.index + 1)]
             .into_iter()
             .flatten()
         {
             if let Some(t) = self.queue.get(i) {
-                if t.url != self.queue[self.index].url && !urls.contains(&t.url) {
-                    urls.push(t.url.clone());
+                // Previous online tracks already have a cached URL. Only run
+                // a speculative network decoder for the actual next track.
+                if Some(i) != next && t.url.starts_with("http") { continue; }
+                if t.url != self.queue[self.index].url && !urls.contains(&t.url.as_str()) {
+                    urls[count] = t.url.as_str();
+                    count += 1;
                 }
             }
         }
@@ -160,15 +165,21 @@ impl Player {
         {
             self.deck.incoming = None;
         }
-        if let Some((_, url, _, _)) = &self.deck.incoming {
-            urls.retain(|s| s != url);
+        let mut kept = 0;
+        for i in 0..count {
+            let url = urls[i];
+            if self.deck.incoming.as_ref().is_some_and(|(_, incoming, _, _)| incoming == url) {continue;}
+            if self.settings.data["preload"] == false
+                && !(fade && left < seconds + 6. && next.is_some_and(|i| self.queue[i].url == url)) {continue;}
+            urls[kept] = url;
+            kept += 1;
         }
-        if self.settings.data["preload"] == false {
-            urls.retain(|s| {
-                fade && left < seconds + 6. && next.is_some_and(|i| self.queue[i].url == *s)
-            });
+        // Let the active network decoder start before launching more downloads.
+        if !self.source.starts_with("http") || audio.position() >= 0.35
+            || (self.queue[self.index].len > 0. && left <= seconds + 6.)
+        {
+            self.deck.warm(&urls[..kept], audio.rate());
         }
-        self.deck.warm(&urls, audio.rate());
         if fade
             && self.deck.incoming.is_none()
             && self.start.is_some()
@@ -219,6 +230,33 @@ impl Player {
 }
 
 #[test]
+#[ignore = "Uses a Windows audio device with a silent test track"]
+fn failed_preload_autoplays_on_selection() {
+    let path = std::env::temp_dir().join(format!("888-preload-{}.wav", std::process::id()));
+    let url = path.to_string_lossy().to_string();
+    let mut p = Player::default();
+    p.volume = 0.;
+    p.results.push(Track {url:url.clone(),len:2.,..Default::default()});
+    // The file is unavailable during preload and becomes available before selection.
+    use cpal::traits::{HostTrait, DeviceTrait};
+    let rate = cpal::default_host().default_output_device().unwrap().default_output_config().unwrap().sample_rate();
+    let failed = Prepared::new(url.clone(),0.,rate).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(cmd("ffmpeg").args(["-nostdin","-loglevel","error","-f","lavfi","-i",
+        "anullsrc=r=48000:cl=stereo","-t","2","-y",&url]).status().unwrap().success());
+    p.deck.ready.insert(url,failed);
+    p.select_track(0,false);
+    assert!(p.audio.is_some());
+    let deadline = Instant::now()+Duration::from_secs(4);
+    while p.pos() < 0.1 && Instant::now() < deadline {
+        p.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(p.pos() >= 0.1 && p.start.is_some());
+    p.clear_queue();
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
 #[ignore = "Uses a Windows audio device with silent test tracks"]
 fn silent_transition() {
     let dir = std::env::temp_dir().join(format!("888-audio-test-{}", std::process::id()));
@@ -249,12 +287,18 @@ fn silent_transition() {
             ..Default::default()
         });
     }
-    p.play(1);
+    p.results = std::mem::take(&mut p.queue);
     let start = Instant::now();
+    p.select_track(1, false);
+    let mut first_audio = None;
     let mut warm = false;
     let mut overlap = false;
     while start.elapsed() < Duration::from_secs(10) && p.index == 1 {
         p.poll();
+        if p.index == 1 && p.pos() > 0. && first_audio.is_none() {
+            first_audio = Some(start.elapsed());
+            println!("List selection to first audio: {:?}", first_audio.unwrap());
+        }
         warm |= p.deck.ready.len() == 2;
         overlap |= p
             .deck
@@ -263,6 +307,7 @@ fn silent_transition() {
             .is_some_and(|(_, _, _, a)| a.position() > 0.2);
         std::thread::sleep(Duration::from_millis(12));
     }
+    assert!(first_audio.is_some(), "Selection did not start playback: {}", p.status);
     assert!(warm, "Preload failed: {}", p.status);
     assert!(overlap, "No overlap: {}", p.status);
     assert_eq!(p.index, 2);

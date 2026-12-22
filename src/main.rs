@@ -53,7 +53,9 @@ use std::{
 fn cmd(s: &str) -> Command {
     #[cfg(target_os="linux")]
     let s = match s { "curl.exe" => "curl", "python" => "python3", other => other };
-    let mut c = if matches!(s, "ffmpeg" | "ffprobe" | "python" | "yt-dlp" | "deno") {
+    #[cfg(windows)]
+    let s = if s == "curl.exe" { "curl" } else { s };
+    let mut c = if matches!(s, "ffmpeg" | "ffprobe" | "python" | "yt-dlp" | "deno" | "curl") {
         let mut tool = Command::new(setup::resolve(s).unwrap_or_else(|| PathBuf::from(s)));
         if let Some(path) = setup::path() { tool.env("PATH", path); }
         tool
@@ -172,12 +174,20 @@ updates:updates::Updater,
     q: String,
     results: Vec<Track>,
     queue: Vec<Track>,
+    remove_on_finish: bool,
     index: usize,
     show_queue: bool,
     search: Option<Receiver<Result<String, String>>>,
     resolve: Option<streams::PendingAudio>,
+    hover_track: Option<(String, Instant, bool)>,
+    primed: Vec<String>,
+    prefetch: Option<std::thread::JoinHandle<()>>,
+    repaint: Option<Context>,
     retry_audio: Option<Instant>,
     audio_attempts: u8,
+    awaiting_first_audio: bool,
+    manually_paused: bool,
+    playback_error: String,
     source: String,
     audio: Option<audio::Audio>,
     seek_preview: Option<f32>,
@@ -213,6 +223,9 @@ impl Drop for Player {
 }
 impl Player {
     fn browse(&mut self, name: String, id: String) {
+        if id.starts_with("VL") && self.settings.data["preload"] != false {
+            streams::warm_extractor();
+        }
         if id != "FEmusic_liked_playlists" {
             self.account.checking = false;
         }
@@ -233,7 +246,10 @@ impl Player {
         if id=="FEmusic_explore" {
             self.explore_filter=0;
             seeds.extend(self.queue.iter().rev().take(30).cloned());
-            if self.section.starts_with("VL") {seeds.extend(playlist::shuffled(self.results.clone()).into_iter().take(20));}
+            if self.section.starts_with("VL") {
+                let tracks = playlist::shuffled(self.results.iter().collect());
+                seeds.extend(tracks.into_iter().take(20).cloned());
+            }
             for (_,page) in self.library.cache.values().take(5) {
                 seeds.extend(page.tracks.iter().take(5).cloned());
             }
@@ -244,6 +260,7 @@ impl Player {
         if self.section!=id {self.channel_filter.clear();}
         self.channel_tracks.clear();
         self.section = id.clone();
+        self.primed.clear();
         self.links.clear();
         self.results.clear();
         self.suggestions.clear();
@@ -275,8 +292,13 @@ impl Player {
         }
         self.page = Some(rx);
         let session = self.account.google.clone();
+        let repaint = self.repaint.clone();
         std::thread::spawn(move || {
-            let publish = |page:&music::Page| tx.send((false,Ok(page.clone()))).is_ok();
+            let publish = |page:&music::Page| {
+                let sent = tx.send((false,Ok(page.clone()))).is_ok();
+                if sent { if let Some(ctx) = &repaint { ctx.request_repaint(); } }
+                sent
+            };
             let result = if id=="FEmusic_explore" {
                 explore::load(session,seeds,&publish)
             } else if id == "FEmusic_liked_playlists" {
@@ -285,7 +307,9 @@ impl Player {
                     std::thread::sleep,
                 )
             } else {playlist::browse(&id,session,&publish)};
-            let _ = tx.send((true, result));
+            if tx.send((true, result)).is_ok() {
+                if let Some(ctx) = repaint { ctx.request_repaint(); }
+            }
         });
     }
     fn change(&mut self, action: String, id: String) {
@@ -345,6 +369,7 @@ impl Player {
         self.shelves.clear();
         self.section.clear();
         self.heading = q.clone();
+        self.primed.clear();
         self.prior.clear();
         self.search = Some(rx);
         self.show_queue = false;
@@ -361,6 +386,7 @@ impl Player {
         self.offset + self.audio.as_ref().map_or(0., audio::Audio::position)
     }
     fn clear_queue(&mut self) {
+        self.remove_on_finish = false;
         self.deck.clear();
         self.stop();
         self.resolve = None;
@@ -378,7 +404,38 @@ impl Player {
         self.offset = 0.;
         self.status.clear();
     }
+    fn clear_upcoming(&mut self) {
+        if self.index >= self.queue.len() || (self.audio.is_none() && !self.loading() && self.start.is_none() && !self.remove_on_finish) {
+            self.clear_queue();
+            return;
+        }
+        self.library.follow = false;
+        if self.section.starts_with("radio:") { self.page = None; }
+        self.drag = None;
+        self.deck.clear();
+        if let Some(audio) = &self.audio { audio.volume(self.volume); }
+        self.queue.swap(0, self.index);
+        self.queue.truncate(1);
+        self.index = 0;
+        self.remove_on_finish = true;
+    }
+    fn finish_retained(&mut self) {
+        let i = self.index;
+        self.remove_on_finish = false;
+        self.queue.remove(i);
+        if let Some((next, _, _, _)) = &mut self.deck.incoming {
+            if *next > i { *next -= 1; }
+        }
+        if self.queue.is_empty() {
+            self.clear_queue();
+        } else if !self.promote() {
+            self.play(i % self.queue.len());
+        }
+    }
     fn stop(&mut self) {
+        self.manually_paused = false;
+        self.awaiting_first_audio = false;
+        self.resolve = None;
         self.retry_audio = None;
         self.audio_attempts = 0;
         self.deck.incoming=None;
@@ -390,11 +447,39 @@ impl Player {
         self.audio = None;
         self.seek_preview = None;
     }
+    fn loading(&self) -> bool {
+        self.resolve.is_some() || self.retry_audio.is_some()
+    }
+    fn starting(&self) -> bool {
+        self.loading() || (self.start.is_some()
+            && self.audio.as_ref().is_some_and(|a| a.position() == 0.))
+    }
+    fn select_track(&mut self, i: usize, follow: bool) {
+        let list = if self.show_queue { &self.queue } else { &self.results };
+        let Some(selected) = list.get(i) else { return };
+        if self.starting() && self.index == i
+            && self.queue.get(i).is_some_and(|t| t.url == selected.url) {
+            return;
+        }
+        self.resolve = None;
+        #[cfg(windows)]
+        if let Some(session) = &self.system { session.discard_previous_commands(); }
+        if !self.show_queue {
+            self.remove_on_finish = false;
+            self.library.follow = follow;
+            self.queue.clone_from(&self.results);
+        }
+        self.play(i);
+    }
     fn play(&mut self, i: usize) {
         if i >= self.queue.len() {
             return;
         }
+        if i != self.index { self.remove_on_finish = false; }
         self.stop();
+        streams::trace("select");
+        self.awaiting_first_audio = true;
+        self.playback_error.clear();
         self.lastfm.reset();
         self.recovery = Default::default();
         self.index = i;
@@ -402,9 +487,8 @@ impl Player {
         self.source.clear();
         self.status.clear();
         let url = self.queue[i].url.clone();
-        if self.theme.data["video_panel"]["visible"] == true {
-            self.video.prepare_at(&url, self.theme.height())
-        }
+        // The video panel starts its decoder after the first audio samples.
+        // Do not race a second lookup against a cold audio request.
         if self.queue[i].len == 0. && PathBuf::from(&url).is_file() {
             let (tx, rx) = channel();
             self.probe = Some(rx);
@@ -434,18 +518,25 @@ impl Player {
         }
 
         if let Some(prepared)=self.deck.take(&url) {
-            self.resolve=None;
+            streams::trace("preloaded");
             self.source=prepared.source.clone();
-            if let Ok(a)=audio::Audio::start(&self.source,0.,self.volume,Some(prepared)){
-                self.audio=Some(a);
-                self.start=Some(Instant::now());
-                return;
-            }
+            self.start_audio(Some(prepared));
+        } else if let Some(source) = streams::ready_audio(&url) {
+            streams::trace("cached");
+            self.source = source;
+            self.resume();
+        } else {
+            self.source.clear();
+            streams::trace("lookup");
+            self.resolve = Some(streams::PendingAudio::new(url, self));
         }
-        self.source.clear();
-        self.resolve = Some(streams::PendingAudio::new(url));
     }
     fn resume(&mut self) {
+        self.manually_paused = false;
+        self.playback_error.clear();
+        self.start_audio(None);
+    }
+    fn start_audio(&mut self, prepared: Option<audio::Prepared>) {
         self.retry_audio = None;
         if self.source.is_empty() {
             return;
@@ -454,7 +545,11 @@ impl Player {
             audio.pause(false);
             if let Some((_,_,_,a))=&self.deck.incoming {a.pause(false)}
         } else {
-            let warm=if self.offset==0. {self.queue.get(self.index).and_then(|t|self.deck.take(&t.url))}else{None};
+            let warm = prepared.or_else(|| {
+                let track = self.queue.get(self.index)?;
+                if self.offset != 0. { return None; }
+                self.deck.take(&track.url).filter(|p| p.source == self.source)
+            });
             match audio::Audio::start(&self.source,self.offset,self.volume,warm) {
                 Ok(audio) => self.audio = Some(audio),
                 Err(e) => {
@@ -466,6 +561,7 @@ impl Player {
                     } else {
                         self.audio_attempts = 0;
                         self.status = format!("Could not start audio: {e}");
+                        self.playback_error = self.status.clone();
                         self.video.stop();
                     }
                     return;
@@ -477,6 +573,9 @@ impl Player {
         self.status.clear();
     }
     fn pause(&mut self) {
+        streams::trace("pause");
+        self.awaiting_first_audio = false;
+        self.manually_paused = true;
         self.retry_audio = None;
         self.audio_attempts = 0;
         self.resolve = None;
@@ -488,10 +587,15 @@ impl Player {
         self.lastfm.pause()
     }
     fn seek(&mut self, at: f32) {
-        let run = self.start.is_some();
+        let run = self.start.is_some() || self.loading();
+        let paused = self.manually_paused;
+        let pending = self.resolve.take().is_some();
         self.stop();
+        self.manually_paused = paused;
         self.offset = at.max(0.);
-        if run {
+        if pending {
+            self.resolve = Some(streams::PendingAudio::new(self.queue[self.index].url.clone(), self));
+        } else if run {
             self.resume()
         }
     }
@@ -503,6 +607,10 @@ impl Player {
         let i = if auto && self.repeat == 2 {
             self.index
         } else if self.shuffle && n > 1 {
+            if let Some(i) = self.deck.shuffle_target.filter(|&i| i < n && i != self.index) {
+                self.play(i);
+                return;
+            }
             let r = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -520,6 +628,7 @@ impl Player {
         self.play(i)
     }
     fn fallback(&mut self, error: String) {
+        streams::trace("fallback");
         if let Some(id) = self
             .queue
             .get(self.index)
@@ -536,6 +645,7 @@ impl Player {
                 return;
             }
         }
+        self.playback_error = error.clone();
         self.status = error
     }
     fn move_playlist_track(&mut self, from:usize, to:usize) {
@@ -568,6 +678,8 @@ impl Player {
         });
     }
     fn poll(&mut self) {
+        self.ensure_autoplay();
+        streams::release_idle_worker();
         if let Some(result) = self.pending_change.as_ref().and_then(|r| r.try_recv().ok()) {
             self.pending_change = None;
             if let Some((id, liked)) = self.pending_rating.take().filter(|_| result.is_ok()) {
@@ -632,14 +744,32 @@ impl Player {
         if self.retry_audio.is_some_and(|at| Instant::now() >= at) {
             self.resume();
         }
-        if let Some(r) = self.resolve.as_ref().and_then(streams::PendingAudio::poll) {
+        if let Some(pending) = &self.resolve { pending.configure(self.volume,self.eq_values()); }
+        let resolved = self.resolve.as_mut().and_then(streams::PendingAudio::poll);
+        if let Some(r) = resolved {
             self.resolve = None;
             match r {
-                Ok(s) => {
+                Ok((s,stream)) => {
+                    streams::trace("resolved");
                     self.source = s;
-                    self.resume()
+                    match stream {
+                        Ok(audio) => {
+                            self.audio = Some(audio);
+                            self.playback_error.clear();
+                            self.start = Some(Instant::now());
+                            self.status.clear();
+                        }
+                        Err(_) => self.resume(),
+                    }
                 }
                 Err(e) => self.recover(e),
+            }
+        } else if let (Some(job), Some(track)) = (&mut self.resolve, self.queue.get(self.index)) {
+            if let Some(source) = job.cached_fallback(&track.url) {
+                streams::trace("cached_takeover");
+                self.resolve = None;
+                self.source = source;
+                self.resume();
             }
         }
         if let Some((path, len)) = self.probe.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -649,21 +779,95 @@ impl Player {
             }
         }
         self.transition();
-        if let Some(ok) = self.audio.as_mut().and_then(audio::Audio::finished) {
+        if let Some(ok) = self.audio.as_mut().filter(|_| !self.manually_paused).and_then(audio::Audio::finished) {
+            let interrupted = self.queue.get(self.index).is_some_and(|t|
+                t.url.starts_with(music::VIDEO) && t.len > self.pos() + 4.);
+            let no_samples = self.audio.as_ref().is_some_and(|a| a.position() == 0.);
+            if (no_samples || interrupted) && self.retry_current_source() { return; }
+            let error = self.audio.as_ref().unwrap().interruption();
+            if interrupted {
+                self.stop();
+                self.recover(error);
+                return;
+            }
+            if self.remove_on_finish && ok {
+                self.finish_retained();
+                return;
+            }
             if self.promote(){return}
+            let next = self.deck.shuffle_target;
             self.stop();
-            if self.repeat != 0 && self.reached_end(ok) {
+            self.deck.shuffle_target = next;
+            if self.remove_on_finish && !ok && self.reached_end(false) {
+                self.finish_retained()
+            } else if !self.remove_on_finish && self.repeat != 0 && self.reached_end(ok) {
                 self.advance(true)
-            } else if !ok || self.queue.get(self.index)
-                .is_some_and(|t| t.url.starts_with(music::VIDEO) && t.len > self.offset + 4.) {
-                self.recover("Playback interrupted".into())
+            } else if !ok {
+                self.recover(error)
             } else {
                 self.advance(true)
             }
         }
         self.monitor();
     }
+    fn ensure_autoplay(&mut self) {
+        if !self.awaiting_first_audio || self.manually_paused || self.loading() { return; }
+        if let Some(audio) = &self.audio {
+            if self.start.is_none() { self.resume(); }
+            else if audio.position() > 0. {
+                streams::trace("samples");
+                self.awaiting_first_audio = false;
+            }
+            return;
+        }
+        // Repeat the user's Play action once if startup returned to idle.
+        if !self.playback_error.is_empty() { return; }
+        if !self.source.is_empty() {
+            self.resume();
+        } else if let Some(track) = self.queue.get(self.index) {
+            self.resolve = Some(streams::PendingAudio::new(track.url.clone(),self));
+        }
+    }
 }
+// egui 0.29 subtracts predicted_dt from every timer. Media deadlines already
+// refer to the next update, so don't wake up a display frame too early.
+fn repaint_in(ctx: &Context, delay: Duration) {
+    let lead = ctx.input(|i| Duration::try_from_secs_f32(i.predicted_dt).unwrap_or_default());
+    ctx.request_repaint_after(delay.max(Duration::from_millis(1)) + lead);
+}
+fn animation_repaint(ctx: &Context, delay: Duration) {
+    // Both viewports are painted together. Let the video timer drive decorative
+    // layers instead of waking the GPU again between video frames.
+    if ctx.data(|d| d.get_temp::<bool>(Id::new("video_clock"))) == Some(true) {
+        return;
+    }
+    repaint_in(ctx, delay);
+}
+fn loading_indicator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+    if !ui.is_rect_visible(rect) { return; }
+    let phase = (ui.input(|i| i.time) * 12.) as usize;
+    for i in 0..12 {
+        let p = rect.center() + Vec2::angled(i as f32 * std::f32::consts::TAU / 12.) * 7.;
+        let intensity = 1. - ((phase + 12 - i) % 12) as f32 / 14.;
+        ui.painter().circle_filled(p, 1.4, ui.visuals().text_color().gamma_multiply(intensity));
+    }
+    repaint_in(ui.ctx(), Duration::from_millis(83));
+}
+
+#[test]
+fn media_timers_do_not_spin() {
+    let ctx = Context::default();
+    // Drain egui's initial layout and font-atlas repaints.
+    for _ in 0..4 { let _ = ctx.run(RawInput::default(), |_| {}); }
+    for hz in [60., 120., 144.] {
+        let out = ctx.run(RawInput { predicted_dt: 1. / hz, ..Default::default() }, |ctx| {
+            repaint_in(ctx, Duration::from_millis(8));
+        });
+        assert_eq!(out.viewport_output[&ViewportId::ROOT].repaint_delay, Duration::from_millis(8));
+    }
+}
+
 impl eframe::App for Player {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         [0.; 4]
@@ -685,6 +889,7 @@ impl eframe::App for Player {
             .unwrap_or(14)
             .clamp(10, 32) as u32;
         ctx.data_mut(|d| d.insert_temp(Id::new("settings_font_size"), size));
+        if self.repaint.is_none() { self.repaint = Some(ctx.clone()); }
         self.poll();
         #[cfg(windows)]
         self.system_media(ctx);
@@ -692,7 +897,7 @@ impl eframe::App for Player {
         // Space toggles play/pause when the main window is focused and no text
         // field is capturing the keyboard.
         if ctx.input(|i| i.key_pressed(Key::Space)) && !ctx.wants_keyboard_input() {
-            if self.start.is_some() {
+            if self.start.is_some() || self.loading() {
                 self.pause();
             } else if self.source.is_empty() && !self.queue.is_empty() {
                 self.play(self.index);
@@ -733,12 +938,23 @@ self.downloader.poll();
                 self.settings.size = [rect.width().round(), rect.height().round()]
             }
         }
+        let active = self.start.is_some() || self.resolve.is_some() || self.retry_audio.is_some();
+        if vp.2 == Some(true) {
+            self.theme.move_stickers(ctx, self.owner);
+            self.video_initial = None;
+            self.persist(false);
+            repaint_in(ctx, Duration::from_millis(if active { 33 } else { 250 }));
+            return;
+        }
         if !self.settings.error.is_empty() {
             TopBottomPanel::top("save_error").show(ctx, |ui| {
                 ui.colored_label(Color32::LIGHT_RED, &self.settings.error);
             });
         }
-        self.theme.paint(ctx);
+        let video_clock = self.start.is_some() && self.video.drives_repaint()
+            && self.theme.data["video_panel"]["visible"] == true;
+        ctx.data_mut(|d| d.insert_temp(Id::new("video_clock"),video_clock));
+        self.theme.paint_window(ctx, self.backdrop.covers_theme(&self.settings.data, current.as_ref()));
         self.backdrop.draw(ctx,&self.settings.data,&self.theme,current.as_ref(),&self.covers);
         let caption=window_caption(&self.theme.data["ventana"],current.as_ref().map(|t|t.title.as_str()));
         if self.window_caption!=caption {
@@ -767,11 +983,13 @@ self.downloader.poll();
             self.settings.changed = Some(Instant::now());
             self.editor.sync_stickers(&self.theme.data);
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.start.is_some() || self.resolve.is_some() || self.retry_audio.is_some() {
-            33
-        } else {
-            180
-        }));
+        let urgent = self.resolve.is_some() || self.retry_audio.is_some()
+            || self.deck.incoming.is_some()
+            || self.queue.get(self.index).is_some_and(|t| {
+                let margin = if self.settings.data["crossfade"] == true { 16. } else { 2. };
+                t.len <= playhead + margin
+            });
+        repaint_in(ctx, Duration::from_millis(if !active { 180 } else if urgent { 25 } else { 80 }));
         ctx.input(|i| {
             for f in &i.raw.dropped_files {
                 if let Some(p) = &f.path {
@@ -859,9 +1077,11 @@ self.downloader.poll();
                                 || self.page.is_some()
                                 || self.pending_change.is_some()
                                 || self.search.is_some()
-                                || self.resolve.is_some()
                             {
-                                ui.spinner();
+                                loading_indicator(ui);
+                            }
+                            if self.starting() && ui.small_button("Cancel loading").clicked() {
+                                self.pause();
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if self
@@ -895,7 +1115,9 @@ self.downloader.poll();
                             });
                         });
                         ui.add_space(8.);
-                        if !self.status.is_empty() {
+                        if self.resolve.is_some() && self.status.is_empty() {
+                            ui.label("Loading audio… Playback starts automatically.");
+                        } else if !self.status.is_empty() {
                             ui.colored_label(Color32::LIGHT_RED, &self.status);
                         }
                     });
@@ -1006,7 +1228,7 @@ self.downloader.poll();
                                     if self.theme.control(ui, "prev", "Previous").clicked() {
                                         self.play(self.index.saturating_sub(1))
                                     }
-                                    let running = self.start.is_some();
+                                    let running = self.start.is_some() || self.loading();
                                     if self
                                         .theme
                                         .control(
@@ -1076,14 +1298,7 @@ self.downloader.poll();
                                     if self.theme.control(ui, if visible {"video_on"} else {"video_off"},
                                         if visible {"Hide video"} else {"Show video"}).clicked()
                                     {
-                                        self.video_initial = None;
-                                        self.theme.data["video_panel"]["visible"] = Value::Bool(
-                                            self.theme.data["video_panel"]["visible"] != true,
-                                        );
-                                        self.settings.data["custom"][&self.theme.name]
-                                            ["video_panel"] =
-                                            self.theme.data["video_panel"].clone();
-                                        self.settings.changed = Some(Instant::now())
+                                        self.toggle_video();
                                     }
                                     let fade=self.settings.data["crossfade"]==true;
                                     if self.theme.control(ui, if fade {"fade_on"} else {"fade_off"},
@@ -1439,8 +1654,8 @@ self.downloader.poll();
                             );
                             if self.show_queue {
                                 if !self.queue.is_empty() && self.theme.header_button(ui,"Clear queue")
-                                    .on_hover_text("Stop playback and remove all queued songs").clicked() {
-                                    self.clear_queue();
+                                    .on_hover_text("Keep the current song until it ends, then remove it too").clicked() {
+                                    self.clear_upcoming();
                                 }
                             } else {
                                 if !self.prior.is_empty()
@@ -1456,14 +1671,14 @@ self.downloader.poll();
                                     && self.theme.header_button(ui, "Add all to queue").clicked()
                                 {
                                     self.library.follow = false;
-                                    self.queue.extend(self.results.clone())
+                                    self.queue.extend(self.results.iter().cloned())
                                 }
                                 if !self.show_queue
                                     && (self.section.starts_with("VL")
                                         || playlist::channel_id(&self.section))
                                 {
                                     if self.page.is_some() {
-                                        ui.spinner();
+                                        loading_indicator(ui);
                                     } else if self.theme.header_button(ui, "Refresh").clicked() {
                                         self.library.cache.remove(&self.section);
                                         self.browse(self.heading.clone(), self.section.clone())
@@ -1592,6 +1807,8 @@ self.downloader.poll();
                 }
 
                 let mut action = None;
+                let mut hovered_track = None;
+                let mut visible_tracks = 0..0;
 
                 let mut target = None;
 
@@ -1630,6 +1847,7 @@ self.downloader.poll();
                     let stride = row + ui.spacing().item_spacing.y;
                     let first = ((viewport.min.y / stride) as usize).min(list.len());
                     let end = ((viewport.max.y / stride).ceil() as usize + 1).min(list.len());
+                    visible_tracks = first..end.min(first + 3);
                     let count = list.len();
                     ui.add_space(first as f32 * stride);
                     ui.skip_ahead_auto_ids(first);
@@ -1656,7 +1874,7 @@ self.downloader.poll();
                             };
                             let lifted=source==Some(i);
                             let anim=ui.id().with(("slide",&self.section,self.show_queue,i));
-                            let dy=ctx.animate_value_with_time(anim,shift,if source.is_some(){0.14}else{0.});
+                            let dy=if source.is_some() {ctx.animate_value_with_time(anim,shift,0.14)} else {0.};
                             let rect=rect.translate(vec2(0.,if lifted {
                                 pointer.map_or(0.,|p|p.y-rect.center().y)
                             } else {dy}));
@@ -1679,6 +1897,9 @@ self.downloader.poll();
                             } else {
                                 current.as_ref().is_some_and(|track| track.url == t.url)
                             };
+                            if r.hovered() && !active && source.is_none() && t.url.starts_with(music::VIDEO) {
+                                hovered_track = Some(t.url.clone());
+                            }
                             if active || r.hovered() {
                                 let fill = if active {
                                     self.theme.color(
@@ -1706,6 +1927,8 @@ self.downloader.poll();
                                 rect.left_top() + vec2(3., 3.),
                                 vec2(size, size),
                             );
+                            #[cfg(test)]
+                            if i < 3 { ctx.data_mut(|d| d.insert_temp(Id::new(("test-cover",i)),cover)); }
                             if size == 0. {
                             } else if let Some(id) = self.covers.get(ctx, &t.url) {
                                 paint.image(
@@ -1757,7 +1980,7 @@ self.downloader.poll();
                                     Stroke::new(1.0_f32, ui.visuals().text_color()),
                                 );
                             }
-                            text.text(
+                            let artist_rect = text.text(
                                 left,
                                 Align2::LEFT_TOP,
                                 &t.artist,
@@ -1782,11 +2005,7 @@ self.downloader.poll();
                             );
                             if r.clicked() {
                                 if !t.channel.is_empty()
-                                    && r.interact_pointer_pos().is_some_and(|p| {
-                                        p.y > left.y
-                                            && p.x > left.x
-                                            && p.x < left.x + t.artist.chars().count() as f32 * 7.5
-                                    })
+                                    && r.interact_pointer_pos().is_some_and(|p| artist_rect.contains(p))
                                 {
                                     song_menu.visit = Some((t.artist.clone(), t.channel.clone()))
                                 } else {
@@ -1890,13 +2109,36 @@ self.downloader.poll();
                         }
                     }
                 }
+                if action.is_none() && !self.loading() && self.settings.data["preload"] != false
+                    && ctx.input(|i| i.focused) && !ctx.input(|i| i.pointer.any_down())
+                {
+                    if hovered_track.as_deref().is_some_and(streams::cached_or_pending) {
+                        hovered_track = None;
+                    }
+                    let mut automatic = false;
+                    if hovered_track.is_none() && !self.show_queue && self.primed.len() < 3
+                        && self.audio.is_none() && !grouped
+                        && self.prefetch.as_ref().is_none_or(|job| job.is_finished()) {
+                        hovered_track = visible_tracks.filter_map(|i| self.results.get(i))
+                            .find(|t| t.url.starts_with(music::VIDEO) && !self.primed.contains(&t.url)
+                                && !streams::cached_or_pending(&t.url))
+                            .map(|t| t.url.clone());
+                        automatic = true;
+                    }
+                    let immediate = automatic && self.primed.is_empty()
+                        && self.results.first().is_some_and(|t| hovered_track.as_ref() == Some(&t.url));
+                    self.prefetch_candidate(hovered_track.as_deref(), immediate);
+                    if automatic && self.hover_track.as_ref().is_some_and(|(_,_,sent)| *sent) {
+                        if let Some(url) = hovered_track { self.primed.push(url); }
+                    }
+                } else {
+                    self.hover_track = None;
+                }
                 if let Some((i, edit)) = action {
                     if !edit {
-                        if !self.show_queue {
-                            self.library.follow = self.page.is_some() && (!channel_view || self.channel_filter.trim().is_empty());
-                            self.queue = self.results.clone()
-                        }
-                        self.play(i)
+                        let follow = self.page.is_some() && (!channel_view || self.channel_filter.trim().is_empty());
+                        self.select_track(i, follow);
+                        ctx.request_repaint();
                     } else if !self.show_queue {
                         self.library.follow = false;
                         self.queue.push(self.results[i].clone())
@@ -1905,6 +2147,7 @@ self.downloader.poll();
                         self.queue.remove(i);
                         if self.queue.is_empty(){self.deck.clear();}
                         if i == self.index {
+                            self.remove_on_finish = false;
                             self.stop();
                             self.resolve = None;
                             self.source.clear();
@@ -2113,6 +2356,9 @@ impl Player {
         response.on_hover_text(format!("{} — {}", t.title, t.artist)).clicked()
     }
     fn play_card(&mut self, t: &Track) {
+        if self.starting() && self.queue.get(self.index).is_some_and(|cur| cur.url == t.url) {
+            return;
+        }
         self.library.follow = false;
         self.queue.push(t.clone());
         self.play(self.queue.len() - 1)
@@ -2150,7 +2396,7 @@ impl Player {
                         if ui.button(*label).clicked() { self.open_songs(); }
                     } else if available { ui.selectable_value(&mut self.explore_filter,i,*label); }
                 }
-                if self.page.is_some() {ui.spinner();}
+                if self.page.is_some() {loading_indicator(ui);}
                 else if ui.button("Refresh").clicked() {
                     self.browse("Explore".into(),"FEmusic_explore".into());
                 }
@@ -2163,23 +2409,19 @@ impl Player {
                 if ui.button("Songs").clicked() {self.open_songs();}
             });
         }
-        let mut shelves = self.shelves.clone();
-        if explore {
-            for s in &mut shelves {
-                match self.explore_filter {
-                    1 if !s.title.starts_with("More like ") => { s.items.clear(); s.links.clear(); }
-                    2 => s.items.clear(),
-
-                    _=>()
-                }
-            }
-        }
+        let shelves = std::mem::take(&mut self.shelves);
+        let collections_only = explore && self.explore_filter == 2;
+        let mut open_songs = false;
         let mut selected = None;
         for (n, shelf) in shelves
             .iter()
             .enumerate()
             .filter(|(_, s)| !s.title.is_empty() && (!s.items.is_empty() || !s.links.is_empty()))
         {
+            if explore && self.explore_filter == 1 && !shelf.title.starts_with("More like ")
+                && shelf.title != "Recommended playlists" { continue; }
+            if collections_only && shelf.links.is_empty() { continue; }
+            let items = if collections_only { &[][..] } else { shelf.items.as_slice() };
             ui.add_space(12.);
             ui.horizontal(|ui| {
                 ui.add_space(2.);
@@ -2194,15 +2436,15 @@ impl Player {
                 ui.add_space(10.);
                 let title=RichText::new(&shelf.title).strong().size(16.);
                 if shelf.title.eq_ignore_ascii_case("songs") {
-                    if ui.button(title).clicked() { self.open_songs(); }
+                    if ui.button(title).clicked() { open_songs = true; }
                 } else { ui.label(title); }
-                ui.label(RichText::new(format!("{} items", shelf.items.len() + shelf.links.len()))
+                ui.label(RichText::new(format!("{} items", items.len() + shelf.links.len()))
                     .weak()
                     .size(11.));
-                if !shelf.items.is_empty() && ui.button("Play all").clicked() {
+                if !items.is_empty() && ui.button("Play all").clicked() {
                     self.library.follow=false;
                     let first=self.queue.len();
-                    self.queue.extend(shelf.items.clone());
+                    self.queue.extend_from_slice(items);
                     self.play(first);
                 }
             });
@@ -2221,7 +2463,7 @@ impl Player {
                                 selected = Some((name.clone(),id.clone()));
                             }
                         }
-                        for t in &shelf.items {
+                        for t in items {
                             if self.track_card(ui, t) {
                                 self.play_card(t);
                                 return;
@@ -2231,6 +2473,8 @@ impl Player {
                 });
             });
         }
+        self.shelves = shelves;
+        if open_songs { self.open_songs(); return; }
         if let Some((title,id)) = selected {
             self.browse(title,id)
         }
@@ -2270,7 +2514,7 @@ impl Player {
                     self.refresh_suggestions();
                 }
             }
-            if self.suggestion_job.is_some() || self.page.is_some() { ui.spinner(); }
+            if self.suggestion_job.is_some() || self.page.is_some() { loading_indicator(ui); }
             else if self.results.is_empty() { ui.label("Add songs to get suggestions"); }
             if !self.suggestions.is_empty() && self.theme.action_button(ui, "Add all to queue").clicked() {
                 self.queue.extend(self.suggestions.clone());
@@ -2514,6 +2758,61 @@ fn home_songs_opens_unique_tracks() {
     assert_eq!(p.prior.last().unwrap().1,"FEmusic_home");
 }
 
+#[test]
+fn clear_queue_keeps_only_current_until_end() {
+    let mut p = Player::default();
+    p.queue = ["first","playing","next"].map(|s|Track{title:s.into(),..Default::default()}).to_vec();
+    p.index = 1;
+    p.start = Some(Instant::now());
+    p.offset = 9.;
+    p.repeat = 2;
+    p.library.follow = true;
+    p.clear_upcoming();
+    assert_eq!(p.queue.len(),1);
+    assert_eq!(p.queue[0].title,"playing");
+    assert!(p.start.is_some() && p.remove_on_finish && !p.library.follow);
+    assert_eq!(p.pos(),9.);
+    p.finish_retained();
+    assert!(p.queue.is_empty() && p.start.is_none() && !p.remove_on_finish);
+}
+#[test]
+#[ignore = "Uses a Windows audio device with silent test tracks"]
+fn clear_queue_during_playback_and_rapid_switches() {
+    let path=std::env::temp_dir().join(format!("888-retain-{}.wav",std::process::id()));
+    assert!(cmd("ffmpeg").args(["-nostdin","-loglevel","error","-f","lavfi","-i",
+        "anullsrc=r=48000:cl=stereo","-t","1","-y"]).arg(&path).status().unwrap().success());
+    let mut p=Player::default();
+    p.results=(0..3).map(|i| Track{title:i.to_string(),url:path.to_string_lossy().into(),len:1.,..Default::default()}).collect();
+    p.repeat=2;
+    for append in [false,true] {
+        for i in [0,2,1] { p.select_track(i,false); }
+        let start=Instant::now();
+        while p.pos()<0.1 && start.elapsed()<Duration::from_secs(3) {
+            p.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(p.pos()>=0.1);
+        let before=p.pos();
+        p.clear_upcoming();
+        assert!(p.pos()>=before && p.start.is_some());
+        assert_eq!(p.queue[0].title,"1");
+        if append { p.queue.push(p.results[2].clone()); }
+        while p.remove_on_finish && start.elapsed()<Duration::from_secs(4) {
+            p.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!p.remove_on_finish);
+        if append {
+            assert_eq!(p.queue.len(),1);
+            assert_eq!(p.queue[0].title,"2");
+            assert!(p.start.is_some());
+        } else {
+            assert!(p.queue.is_empty() && p.audio.is_none());
+        }
+        p.clear_queue();
+    }
+    let _=std::fs::remove_file(path);
+}
 #[test]
 fn empty_queue_stops_playback_without_editing_playlist() {
     let mut p=Player::default();

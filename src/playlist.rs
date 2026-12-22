@@ -325,7 +325,7 @@ impl Player {
             Vec::new()
         };
         self.shelves = if matches!(self.section.as_str(), "FEmusic_home" | "FEmusic_explore") {
-            p.shelves.clone()
+            p.shelves
         } else {
             Vec::new()
         };

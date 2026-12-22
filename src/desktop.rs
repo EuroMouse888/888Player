@@ -123,26 +123,70 @@ fn native_windows() {
     };
     use winit::platform::windows::EventLoopBuilderExtWindows;
     struct Check {
+        click: u8,
+        clicked: Option<Instant>,
+        window: isize,
+        online: bool,
+        phase: u8,
         player: Player,
         started: Instant,
         count: Arc<AtomicUsize>,
     }
     impl eframe::App for Check {
+        fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+            if self.click >= 3 || input.viewport_id != ViewportId::ROOT { return; }
+            let row = match self.phase {3 => 1usize, 4 => 0, 5 => 2, _ => 0};
+            let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(Id::new(("test-cover",row)))) else {return};
+            let pos = rect.center();
+            input.events.push(Event::PointerMoved(pos));
+            if self.click > 0 {
+                input.events.push(Event::PointerButton { pos, button: PointerButton::Primary,
+                    pressed: self.click == 1, modifiers: Modifiers::NONE });
+            }
+            self.click += 1;
+            if self.click == 3 { self.clicked = Some(Instant::now()); }
+        }
         fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+            if self.phase == 1 && VIDEO.get().0 == 0 {
+                self.player.toggle_video();
+                self.phase = 2;
+            }
             self.player.update(ctx, frame);
+            if self.player.pos() > 0. && self.player.index == match self.phase {3=>1,5=>2,_=>0} {
+                if let Some(at) = self.clicked.take() {
+                    println!("Single playlist cover click to first audio: {:?}", at.elapsed());
+                }
+            }
             let n = ctx.input(|i| i.raw.viewports.len());
             let video = VIDEO.get().0 as HWND;
+            if self.phase >= 3 {
+                assert_eq!(video as isize, self.window, "Video window disappeared during selection");
+                assert!(self.player.loading() || self.player.start.is_some(), "{}", self.player.status);
+            }
             if self.player.video.has_frame() && !video.is_null() && unsafe {
                 let style = GetWindowLongPtrW(video, GWL_EXSTYLE) as u32;
-                GetWindow(video, GW_OWNER) == self.player.owner as HWND
+                IsWindowVisible(video) != 0 && IsIconic(video) == 0
+                    && GetWindow(video, GW_OWNER) == self.player.owner as HWND
                     && style & WS_EX_APPWINDOW == 0 && style & WS_EX_TOOLWINDOW != 0
             } {
-                self.count.fetch_max(n, Ordering::Relaxed);
+                if self.phase == 0 {
+                    self.player.toggle_video();
+                    self.phase = 1;
+                } else if self.phase < 5 && self.phase >= 2 && self.player.pos() > 0.4
+                    && self.click == 3 && self.clicked.is_none() {
+                    self.window = video as isize;
+                    self.click = 0;
+                    self.phase += 1;
+                } else if self.phase == 5 && self.player.index == 2 && self.player.pos() > 1.
+                    && self.click == 3 && self.clicked.is_none() {
+                    self.count.fetch_max(n, Ordering::Relaxed);
+                }
             }
-            if self.started.elapsed() > Duration::from_secs(5) {
+            if self.started.elapsed() > Duration::from_secs(if self.online { 90 } else { 15 })
+                || self.count.load(Ordering::Relaxed) == 2 {
                 ctx.send_viewport_cmd(ViewportCommand::Close)
             }
-            ctx.request_repaint_after(Duration::from_millis(40));
+            if self.click < 3 { ctx.request_repaint(); }
         }
     }
     let file = std::env::temp_dir().join(format!("oyt-{}-windows.mp4", std::process::id()));
@@ -184,16 +228,41 @@ fn native_windows() {
         options,
         Box::new(move |_| {
             let mut p = Player::default();
+            let online = std::env::var_os("PLAYER888_TEST_PUBLIC_VIDEO").is_some();
+            p.volume = 0.;
+            p.settings.data["windows_media"] = true.into();
             p.theme = theme::Theme::active();
             p.theme.data["video_panel"]["visible"] = true.into();
             p.queue.push(Track {
                 title: "Local test".into(),
-                url: name,
-                len: 9.,
+                url: if online {format!("{}jNQXAC9IVRw",music::VIDEO)} else {name},
+                len: if online {19.} else {9.},
                 ..Default::default()
             });
-            p.play(0);
+            p.results = p.queue.clone();
+            let mut other = p.results[0].clone();
+            other.title = "Second selection".into();
+            if online {
+                other.url = format!("{}aqz-KE-bpKQ",music::VIDEO);
+                other.len = 596.;
+            }
+            p.results.push(other);
+            let mut third = p.results[0].clone();
+            third.title = "Third selection".into();
+            if online {
+                third.url = format!("{}YE7VzlLtp-4",music::VIDEO);
+                third.len = 596.;
+            }
+            p.results.push(third);
+            p.queue.clear();
+            p.section = "VLPLtest".into();
+            p.show_queue = false;
             Ok(Box::new(Check {
+                click: 0,
+                clicked: None,
+                window: 0,
+                online,
+                phase: 0,
                 player: p,
                 started: Instant::now(),
                 count,
@@ -316,7 +385,15 @@ fn fit_video(root:HWND) {
         let Some((origin,parent))=parent_bounds(root,dpi) else {return};
         let r=placement.fit(parent);
         let px=|n:f32|(n*dpi).round() as i32;
-        let (x,y,w,h)=(origin.x+px(r.min.x),origin.y+px(r.min.y),px(r.width()),px(r.height()));
+        let (mut x,mut y,w,h)=(origin.x+px(r.min.x),origin.y+px(r.min.y),px(r.width()),px(r.height()));
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect,MONITOR_DEFAULTTONULL};
+        let bar=RECT{left:x,top:y,right:x+w,bottom:y+px(28.)};
+        let parent_rect=RECT{left:origin.x,top:origin.y,right:origin.x+px(parent.x),bottom:origin.y+px(parent.y)};
+        if MonitorFromRect(&bar,MONITOR_DEFAULTTONULL).is_null()
+            && !MonitorFromRect(&parent_rect,MONITOR_DEFAULTTONULL).is_null() {
+            x=origin.x+((px(parent.x)-w)/2).max(0);
+            y=origin.y+((px(parent.y)-h)/2).max(0);
+        }
         let mut old=RECT::default();
         if GetWindowRect(child,&mut old)!=0 && (old.left,old.top,old.right-old.left,old.bottom-old.top)!=(x,y,w,h) {
             SetWindowPos(child,std::ptr::null_mut(),x,y,w,h,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER);

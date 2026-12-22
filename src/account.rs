@@ -29,6 +29,15 @@ pub struct Account {
     pub(super) checking: bool,
 }
 impl Account {
+    // Compare borrowed fields without serializing saved sessions on each repaint.
+    pub fn matches_preferences(&self, v: &Value) -> bool {
+        v["cookies"] == self.cookies && v["file"] == self.file
+            && v["json"] == self.json && v["browser"] == self.browser
+            && v["client"] == self.client && v["secret"] == self.secret
+            && v["auto"] == self.auto && v["save_login"] == self.save_login
+            && v["active"].as_u64() == self.active.map(|i| i as u64)
+            && v["saved"].as_array() == Some(&self.saved)
+    }
     pub fn preferences(&self) -> Value {
         json!({"cookies":self.cookies,"file":self.file,"json":self.json,"browser":self.browser,
 "client":self.client,"secret":self.secret,"saved":self.saved,"active":self.active,"auto":self.auto,"save_login":self.save_login,"login_defaults_v1":true})
@@ -212,6 +221,7 @@ impl Player {
         self.library = Default::default();
         self.deck.clear();
         self.queue.clear();
+        self.remove_on_finish = false;
         self.results.clear();
         self.playlist_edit = None;
         self.playlists.clear();

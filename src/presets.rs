@@ -290,6 +290,7 @@ fn preset_installation() {
 pub fn play_loop(
     bytes: &[u8],
     tx: &std::sync::mpsc::SyncSender<(std::sync::Arc<ColorImage>, Duration)>,
+    target: &std::sync::atomic::AtomicU64,
 ) {
     let Ok(mut decoder) = gif::DecodeOptions::new().read_info(bytes) else {
         return;
@@ -298,9 +299,11 @@ pub fn play_loop(
     let mut canvas = vec![0u8; size[0] * size[1]];
     let mut frames = Vec::new();
     let delay = Duration::from_nanos(1_000_000_000 / 30);
-    let send = |indices: &[u8], palette: &[Color32]| {
-        let pixels = indices.iter().map(|&i| palette[i as usize]).collect();
-        tx.send((std::sync::Arc::new(ColorImage { size, pixels }), delay))
+    let mut sampling = theme::Sampling::default();
+    let mut send = |indices: &[u8], palette: &[Color32]| {
+        sampling.configure(size, target.load(std::sync::atomic::Ordering::Relaxed));
+        let image = sampling.image(|i| palette[indices[i] as usize]);
+        tx.send((std::sync::Arc::new(image), delay))
             .is_ok()
     };
     let palette: Vec<_> = decoder
@@ -334,7 +337,7 @@ fn smooth_loops() {
     for preset in COLLECTION.iter().filter(|p| !p.animation.is_empty()) {
         let (tx, rx) = std::sync::mpsc::sync_channel(2);
         let bytes = preset.animation;
-        let worker = std::thread::spawn(move || play_loop(bytes, &tx));
+        let worker = std::thread::spawn(move || play_loop(bytes, &tx, &Default::default()));
         let first = rx.recv().unwrap().0;
         assert_eq!(
             first.size,

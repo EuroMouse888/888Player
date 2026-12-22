@@ -1,5 +1,38 @@
 use super::*;
 use std::collections::HashSet;
+const MAX_PLAYLISTS: usize = 96;
+
+fn recommendations(page: &mut music::Page, source: &music::Page) {
+    let title = "Recommended playlists";
+    let mut links = if page.shelves.first().is_some_and(|s| s.title == title) {
+        page.shelves.remove(0).links
+    } else { Vec::new() };
+    let mut seen: HashSet<_> = links.iter().map(|(_,id)| id.clone()).collect();
+    for (name, id) in source.shelves.iter().flat_map(|s| &s.links).chain(&source.links) {
+        if links.len() >= MAX_PLAYLISTS { break; }
+        if !id.starts_with("VL") || id == "VLLM" || !seen.insert(id.clone()) { continue; }
+        if let Some(url) = source.artwork.get(id) {
+            page.artwork.insert(id.clone(), url.clone());
+        }
+        links.push((name.clone(),id.clone()));
+    }
+    if !links.is_empty() {
+        page.shelves.insert(0, music::Shelf {title:title.into(),links,..Default::default()});
+    }
+}
+
+#[test]
+fn first_shelf_combines_unique_playlists() {
+    let mut p = music::Page::default();
+    p.shelves.push(music::Shelf {title:"More like A".into(),..Default::default()});
+    let mut src = music::Page::default();
+    src.links = (0..35).map(|i|(format!("List {i}"),format!("VLPL{i}"))).collect();
+    src.links.push(("Artist".into(),"UC123".into()));
+    recommendations(&mut p, &src);
+    recommendations(&mut p, &src);
+    assert_eq!(p.shelves[0].links.len(), 35);
+    assert_eq!(p.shelves[1].title,"More like A");
+}
 
 fn from_likes(session: Option<google::Session>) -> Vec<Track> {
     if let Some(g) = session {
@@ -20,9 +53,20 @@ pub fn load(
     mut seeds: Vec<Track>,
     publish: &dyn Fn(&music::Page) -> bool,
 ) -> Result<music::Page, String> {
-    let catalog = std::thread::spawn(|| music::browse("FEmusic_explore"));
-    seeds.extend(from_likes(session));
+    let likes = std::thread::spawn(move || from_likes(session));
     let mut page = music::Page::default();
+    let catalog = music::browse("FEmusic_explore");
+    if let Ok(native) = &catalog {
+        recommendations(&mut page, native);
+        if !page.shelves.is_empty() && !publish(&page) { return Err("Cancelled".into()); }
+    }
+    seeds.extend(likes.join().unwrap_or_default());
+    let queries = playlist_queries(&seeds);
+    let extra = (page.shelves.first().is_none_or(|s| s.links.len() < MAX_PLAYLISTS))
+        .then(|| {
+            let query = queries[0].clone();
+            std::thread::spawn(move || music::browse(&format!("playlists:{query}")))
+        });
     let mut seen: HashSet<_> = seeds.iter().map(|t| t.url.clone()).collect();
     let mut artists = HashSet::new();
     let mut ids = HashSet::new();
@@ -45,6 +89,10 @@ pub fn load(
             break;
         }
     }
+    if let Some(Ok(Ok(more))) = extra.map(|job| job.join()) {
+        recommendations(&mut page, &more);
+        if !publish(&page) { return Err("Cancelled".into()); }
+    }
     for (name, job) in jobs {
         if let Ok(Ok(mix)) = job.join() {
             let items: Vec<_> = mix
@@ -65,9 +113,16 @@ pub fn load(
             }
         }
     }
-    match catalog.join().map_err(|_| "Explore unavailable")? {
+    for query in queries.iter().skip(1) {
+        if recommendation_count(&page) >= MAX_PLAYLISTS { break; }
+        if !publish(&page) { return Err("Cancelled".into()); }
+        if let Ok(more) = music::browse(&format!("playlists:{query}")) {
+            recommendations(&mut page, &more);
+        }
+    }
+    match catalog {
         Ok(mut native) => {
-            page.artwork = native.artwork;
+            page.artwork.extend(native.artwork);
             if !native.links.is_empty() || !native.tracks.is_empty() {
                 native.shelves.push(music::Shelf {
                     title: "From YouTube Music".into(),
@@ -88,4 +143,37 @@ pub fn load(
         _ => (),
     }
     Ok(page)
+}
+
+fn recommendation_count(page: &music::Page) -> usize {
+    page.shelves.first().filter(|s| s.title == "Recommended playlists")
+        .map_or(0, |s| s.links.len())
+}
+
+fn playlist_queries(seeds: &[Track]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut queries: Vec<_> = seeds.iter().map(|t| t.artist.trim())
+        .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+        .take(3).map(|artist| format!("{artist} mix")).collect();
+    for q in ["music hits", "new music releases", "chill mix", "workout music", "indie mix", "dance hits"] {
+        if queries.len() >= 6 { break; }
+        queries.push(q.into());
+    }
+    queries
+}
+
+#[test]
+#[ignore = "Public YouTube Music catalog, no account"]
+fn public_recommended_playlists() {
+    let mut page = music::Page::default();
+    for query in std::iter::once("FEmusic_explore".to_owned())
+        .chain(playlist_queries(&[]).into_iter().map(|q| format!("playlists:{q}"))) {
+        if recommendation_count(&page) >= MAX_PLAYLISTS { break; }
+        if let Ok(src) = music::browse(&query) {
+            recommendations(&mut page, &src);
+        }
+    }
+    let count = page.shelves.first().map_or(0, |s| s.links.len());
+    println!("Unique playlists: {count}");
+    assert!(count > 20);
 }

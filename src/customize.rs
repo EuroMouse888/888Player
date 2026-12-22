@@ -333,6 +333,27 @@ fn edit(ui: &mut Ui, k: &str, v: &mut Value) {
         _ => (),
     });
 }
+fn import_visuals(draft: &mut Value, incoming: &Value) {
+    let panel = draft["video_panel"].clone();
+    let window = draft["ventana"].clone();
+    for (k,v) in incoming.as_object().unwrap() { draft[k] = v.clone(); }
+    settings::apply_layout(draft, &panel);
+    for k in ["ancho","alto"] {
+        if window[k].is_number() { draft["ventana"][k] = window[k].clone(); }
+    }
+}
+
+#[test]
+fn theme_import_keeps_video_and_window_geometry() {
+    let mut draft = json!({"video_panel":{"dx":-10,"dy":80,"w":640,"h":360},
+        "ventana":{"ancho":1280,"alto":720}});
+    let original = draft.clone();
+    import_visuals(&mut draft, &json!({"video_panel":{"dx":999,"dy":0,"w":200,"h":100,"bar_color":"#FF0000"},
+        "ventana":{"ancho":1920,"alto":1080}}));
+    for k in settings::GEOMETRY { assert_eq!(draft["video_panel"][k], original["video_panel"][k]); }
+    assert_eq!(draft["ventana"], original["ventana"]);
+    assert_eq!(draft["video_panel"]["bar_color"], "#FF0000");
+}
 fn option(s: &str) -> &str {
     match s {
         "heredar" => "Inherit",
@@ -426,7 +447,7 @@ match theme_picker::create(n,&v,&mut self.settings){Ok(())=>{switch=Some(n.into(
 }}
 if ui.button("Load theme").clicked(){match chooser::load_json(){
 Ok(Some((p,v))) if v["fondo"].is_object()&&v["botones"].is_object()&&["lista","texto","ventana","fondos_paneles","fondos_secciones","video_panel"].iter().all(|k|v[*k].is_null()||v[*k].is_object())=>{
-let incoming=portable(&v,p.parent().unwrap());for(k,v)in incoming.as_object().unwrap(){self.editor.draft[k]=v.clone()}self.editor.message="Loaded draft. Apply to current theme or create a new theme.".into()},
+let incoming=portable(&v,p.parent().unwrap());import_visuals(&mut self.editor.draft,&incoming);self.editor.message="Loaded draft. Apply to current theme or create a new theme.".into()},
 Ok(Some(_))=>self.editor.message="Invalid theme".into(),Err(e)=>self.editor.message=e,_=>()}}
 if ui.button("Export theme").clicked(){self.editor.message=chooser::save_json(&portable(&self.editor.draft,&theme::root().join("themes").join(&self.theme.name)))}
 });ui.label(&self.editor.message);
@@ -449,6 +470,7 @@ if ui.add(Slider::new(&mut n,lo..=hi).text(label)).changed(){cfg[key]=json!(n)}
 ui.separator();
 }
 if title=="Video"{
+ui.label("Video size and position are shared across all themes.");
 let data=&mut self.editor.draft["video_panel"];
 if !data.is_object(){*data=json!({})}
 for(k,v)in [("visible",json!(false)),("fps",json!(60)),("bar_color",json!("#ee1199")),("title_color",json!("#000000")),("background",json!("#000000"))]{if data[k].is_null(){data[k]=v}}
@@ -469,7 +491,6 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
         });
         self.custom = open;
         if switch.is_some() || reset {
-            self.video_initial = None;
             self.editor.confirm = false;
             self.persist(true);
             let name = switch.unwrap_or_else(|| self.theme.name.clone());
@@ -495,11 +516,14 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
             for k in ["fps","res_w","res_h"] {
                 if panel[k].is_number(){self.settings.data["quality"][k]=panel[k].clone();}
             }
-            if settings::GEOMETRY.iter().any(|k|panel[*k]!=self.theme.data["video_panel"][*k]) {
+            let moved=settings::GEOMETRY.iter().any(|k|panel[*k]!=self.theme.data["video_panel"][*k]);
+            if moved {
                 let size=ctx.input(|i|i.viewport().inner_rect).map(|r|r.size()).unwrap_or_else(||ctx.screen_rect().size());
                 self.settings.data["shared_video_layout"]=json!({"dx":panel["dx"],"dy":panel["dy"],"w":panel["w"],"h":panel["h"],"width":size.x,"height":size.y});
             }
+            let decoder_changed = ["fps","res_w","res_h"].iter().any(|k|panel[*k]!=self.theme.data["video_panel"][*k]);
             self.theme = theme::Theme::from_data(&self.theme.name, self.editor.draft.clone());
+            settings::apply_layout(&mut self.theme.data,&self.settings.data["shared_video_layout"]);
             self.theme.stickers = self.editor.stickers;
             let mut custom = json!({});
             for (_, sections) in TABS {
@@ -509,8 +533,8 @@ if ui.button("Bring video back to main window").clicked(){data["dx"]=json!(50);d
             }
             self.settings.data["custom"][&self.theme.name] = custom;
             self.settings.changed = Some(Instant::now());
-            self.video_initial = None;
-            self.video.stop();
+            if moved { self.video_initial = None; }
+            if decoder_changed { self.video.stop(); }
             self.theme.window(ctx, resize);
             self.persist(true);
         }

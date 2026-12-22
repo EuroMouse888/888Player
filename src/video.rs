@@ -8,11 +8,15 @@ pub struct Video {
     source: String,
     resolve: Option<Receiver<Result<String, String>>>,
     frames: Option<Receiver<(f32, Vec<u8>)>>,
+    recycle: Option<SyncSender<Vec<u8>>>,
     next: Option<(f32, Vec<u8>)>,
     texture: Option<TextureHandle>,
     started: Option<Instant>,
     status: String,
     size: [usize; 2],
+    fps: f32,
+    display: Option<[usize; 2]>,
+    sampling: theme::Sampling,
     waiting: Option<Instant>,
     fallback: bool,
 }
@@ -20,6 +24,23 @@ impl Drop for Video {
     fn drop(&mut self) {
         self.stop()
     }
+}
+#[test]
+fn recycle_skipped_frames_without_losing_future_frames() {
+    let mut video = Video::default();
+    let (tx, rx) = sync_channel(3);
+    let (recycle, free) = sync_channel(1);
+    video.frames = Some(rx);
+    video.recycle = Some(recycle);
+    for i in 0..3 {
+        tx.send((i as f32, vec![i; 3])).unwrap();
+    }
+    assert_eq!(video.due(1.), Some(vec![1; 3]));
+    assert_eq!(free.try_recv().unwrap(), vec![0; 3]);
+    assert_eq!(video.due(1.5), None);
+    assert_eq!(video.due(2.), Some(vec![2; 3]));
+    video.stop();
+    assert!(matches!(free.try_recv(), Err(TryRecvError::Disconnected)));
 }
 fn video_source(link: &str, fallback: bool, height: u32) -> Result<String, String> {
     if link.starts_with(music::VIDEO) {
@@ -38,6 +59,9 @@ fn video_source(link: &str, fallback: bool, height: u32) -> Result<String, Strin
     }
 }
 impl Video {
+    pub fn drives_repaint(&self) -> bool {
+        self.frames.is_some() && self.fps >= 24. && self.next.is_some()
+    }
     #[cfg(test)]
     pub fn prepare(&mut self, url: &str) {
         self.prepare_at(url, 360)
@@ -77,6 +101,7 @@ impl Video {
     }
     pub fn stop(&mut self) {
         self.frames = None;
+        self.recycle = None;
         self.next = None;
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
@@ -88,7 +113,9 @@ impl Video {
     fn decode(&mut self, start: Instant, at: f32, theme: &theme::Theme) {
         let w = theme.num("video_panel", "res_w", 640.).clamp(120., 3840.) as usize;
         let h = theme.num("video_panel", "res_h", 360.).clamp(90., 2160.) as usize;
-        let fps = theme.num("video_panel", "fps", 60.).clamp(1., 60.) as u32;
+        let limit = theme.num("video_panel", "fps", 60.).clamp(1., 60.);
+        let fps = streams::source_fps(&self.url, &self.source).unwrap_or(limit).min(limit);
+        self.fps = fps;
         let filter = format!("fps={fps},scale={w}:{h}:flags=fast_bilinear,setsar=1");
         self.size = [w, h];
         self.started = Some(start);
@@ -150,15 +177,18 @@ impl Video {
         };
         let mut pipe = child.stdout.take().unwrap();
         let (tx, rx) = sync_channel(3);
+        // A fresh return channel per decoder keeps buffers tied to its resolution.
+        let (recycle, free) = sync_channel(1);
+        self.recycle = Some(recycle);
         self.frames = Some(rx);
         self.child = Some(child);
         std::thread::spawn(move || {
             for i in 0u64.. {
-                let mut buf = vec![0u8; w * h * 3];
+                let mut buf = free.try_recv().unwrap_or_else(|_| vec![0u8; w * h * 3]);
                 if pipe.read_exact(&mut buf).is_err() {
                     break;
                 }
-                if tx.send((at + i as f32 / fps as f32, buf)).is_err() {
+                if tx.send((at + i as f32 / fps, buf)).is_err() {
                     break;
                 }
             }
@@ -175,9 +205,16 @@ impl Video {
                 self.next = Some((at, data));
                 break;
             }
-            latest = Some(data);
+            if let Some(skipped) = latest.replace(data) {
+                self.recycle_frame(skipped);
+            }
         }
         latest
+    }
+    fn recycle_frame(&self, buf: Vec<u8>) {
+        if let Some(tx) = &self.recycle {
+            let _ = tx.try_send(buf);
+        }
     }
     fn failed(&mut self, msg: String) {
         if !self.fallback && self.url.starts_with(music::VIDEO) {
@@ -211,13 +248,13 @@ impl Video {
         }
         if let Some(buf) = self.due(position) {
             self.waiting = None;
-            let frame = ColorImage {
-                size: self.size,
-                pixels: buf
-                    .chunks_exact(3)
-                    .map(|p| Color32::from_rgb(p[0], p[1], p[2]))
-                    .collect(),
-            };
+            let [w,h] = self.display.unwrap_or(self.size);
+            self.sampling.configure(self.size, ((w as u64) << 32) | h as u64);
+            let frame = self.sampling.image(|i| {
+                let p = &buf[3*i..3*i+3];
+                Color32::from_rgb(p[0],p[1],p[2])
+            });
+            self.recycle_frame(buf);
             if let Some(tex) = &mut self.texture {
                 tex.set(frame, TextureOptions::LINEAR)
             } else {
@@ -241,9 +278,11 @@ impl Video {
             self.failed("Video loading timed out".into())
         }
         if start.is_some() && self.frames.is_some() {
-            ctx.request_repaint_after(Duration::from_secs_f32(
-                1. / theme.num("video_panel", "fps", 60.).clamp(1., 60.),
-            ))
+            let interval = 1. / self.fps.max(1.);
+            let delay = self.next.as_ref().map_or(interval, |(at, _)| {
+                (at - position).clamp(0.005, interval)
+            });
+            repaint_in(ctx, Duration::from_secs_f32(delay))
         }
     }
 }
@@ -260,6 +299,15 @@ pub struct Placement {
     pub size: Vec2,
 }
 impl Placement {
+    fn from_settings(layout: &Value, parent: Vec2) -> Self {
+        let value = |key: &str, fallback: f32| layout[key].as_f64().map_or(fallback, |v| v as f32);
+        let reference = vec2(value("width", parent.x), value("height", parent.y));
+        Self {
+            reference: if reference.x > 0. && reference.y > 0. { reference } else { parent.max(Vec2::splat(1.)) },
+            offset: vec2(value("dx", 180.), value("dy", 100.)),
+            size: vec2(value("w", 480.).clamp(180.,3840.), value("h",300.).clamp(120.,2160.)),
+        }
+    }
     pub fn fit(self, parent: Vec2) -> Rect {
         let scale = (parent.x / self.reference.x).min(parent.y / self.reference.y)
             .max(180. / self.size.x).max(120. / self.size.y);
@@ -295,6 +343,13 @@ fn proportional_video_placement() {
 }
 
 impl Player {
+    pub(super) fn toggle_video(&mut self) {
+        let show = self.theme.data["video_panel"]["visible"] != true;
+        self.video_initial = None;
+        self.video = Video::default();
+        self.theme.data["video_panel"]["visible"] = show.into();
+        self.save_video();
+    }
     fn save_video(&mut self) {
         self.settings.data["custom"][&self.theme.name]["video_panel"] =
             self.theme.data["video_panel"].clone();
@@ -305,7 +360,6 @@ impl Player {
         self.obstruction=None;
         if self.theme.data["video_panel"]["visible"] != true
             || self.queue.get(self.index).is_none()
-            || (self.audio.is_none() && self.resolve.is_none() && self.retry_audio.is_none())
         {
             self.video.stop();
             return;
@@ -316,37 +370,27 @@ impl Player {
         }
         let pos = self.pos();
         let track = &self.queue[self.index];
+        let pending = self.starting();
+        let idle = self.audio.is_none() && !pending;
         let v = &mut self.video;
         let height = self.theme.height();
-        if v.url != track.url || v.height != height {
-            v.prepare_at(&track.url, height)
-        }
-        v.update(ctx, &self.theme, self.start, pos);
-        if v.source.is_empty() && v.resolve.is_none() && v.status.is_empty() {
-            return;
+        if pending || idle {
+            if v.url != track.url && !v.url.is_empty() { *v = Video::default(); }
+            if idle && self.video_initial.is_none() { return; }
+        } else {
+            if v.url != track.url || v.height != height {
+                v.prepare_at(&track.url, height)
+            }
+            v.update(ctx, &self.theme, self.start, pos);
+            if v.source.is_empty() && v.resolve.is_none() && v.status.is_empty() {
+                if self.video_initial.is_none() { return; }
+                v.status = "Audio only".into();
+            }
         }
 
         let origin = desktop::origin(ctx);
-        let size = vec2(
-            self.theme.num("video_panel", "w", 480.).clamp(180., 3840.),
-            self.theme.num("video_panel", "h", 300.).clamp(120., 2160.),
-        );
-        let offset = vec2(
-            self.theme.num("video_panel", "dx", 180.),
-            self.theme.num("video_panel", "dy", 100.),
-        );
-        let panel=&self.theme.data["video_panel"];
-        let reference=vec2(
-            self.theme.num("ventana","ancho",1100.).max(1.),
-            self.theme.num("ventana","alto",700.).max(1.),
-        );
-        let saved=&self.settings.data["shared_video_layout"];
-        let reference=if ["w","h","dx","dy"].iter().all(|k|saved[*k]==panel[*k])
-            && saved["width"].as_f64().unwrap_or_default()>0. && saved["height"].as_f64().unwrap_or_default()>0. {
-            vec2(saved["width"].as_f64().unwrap() as f32,saved["height"].as_f64().unwrap() as f32)
-        } else {reference};
-        let placement=Placement{reference,offset,size};
         let parent=ctx.input(|i|i.viewport().inner_rect).unwrap_or_else(||ctx.screen_rect()).size();
+        let placement=Placement::from_settings(&self.settings.data["shared_video_layout"], parent);
         let target=placement.fit(parent).translate(origin.to_vec2());
         let dpi=ctx.pixels_per_point();
         let title = format!(
@@ -414,6 +458,10 @@ impl Player {
                 .frame(Frame::none().fill(bg))
                 .show(c, |ui| {
                     let rect = ui.max_rect();
+                    let px = rect.size() * c.pixels_per_point();
+                    if px.x >= 120. && px.y >= 90. {
+                        v.display = Some([px.x.ceil() as usize,px.y.ceil() as usize]);
+                    }
                     if let Some(tex) = &v.texture {
                         ui.painter().image(
                             tex.id(),
@@ -423,8 +471,14 @@ impl Player {
                         );
                     } else if v.status.is_empty() {
                         ui.centered_and_justified(|ui| {
-                            ui.label(if self.start.is_none() && self.resolve.is_none() {
+                            ui.label(if self.manually_paused {
                                 "Paused"
+                            } else if idle && !self.playback_error.is_empty() {
+                                self.playback_error.as_str()
+                            } else if idle {
+                                "Stopped"
+                            } else if pending {
+                                "Loading audio..."
                             } else {
                                 "Loading video..."
                             })
@@ -432,7 +486,7 @@ impl Player {
                     }
                     if !v.status.is_empty() {
                         ui.label(&v.status);
-                        if self.theme.action_button(ui, "Retry video").clicked() {
+                        if v.status != "Audio only" && self.theme.action_button(ui, "Retry video").clicked() {
                             streams::forget(&track.url);
                             v.prepare_at(&track.url, height)
                         }

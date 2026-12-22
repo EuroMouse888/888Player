@@ -3,6 +3,7 @@ use glass::Surface;
 use ::image::AnimationDecoder;
 use serde_json::json;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::{fs, io::BufReader};
 #[cfg(any(target_os="linux",feature="distribution"))]
 pub fn root()->PathBuf {settings::location("")}
@@ -15,6 +16,8 @@ pub fn root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
 }
 pub struct Art {
+    target: Arc<AtomicU64>,
+    measured: Option<(f64, u32, u32)>,
     frames: Receiver<(Arc<ColorImage>, Duration)>,
     next: Instant,
     texture: Option<TextureHandle>,
@@ -22,9 +25,73 @@ pub struct Art {
     pending: bool,
     native: sticker::Sticker,
 }
+#[derive(Default)]
+pub(super) struct Sampling {
+    source: [usize; 2],
+    size: [usize; 2],
+    columns: Vec<usize>,
+}
+impl Sampling {
+    pub(super) fn configure(&mut self, source: [usize; 2], target: u64) {
+        let size = if target == 0 { source } else {
+            [source[0].min((target >> 32) as usize).max(1),
+             source[1].min(target as u32 as usize).max(1)]
+        };
+        if self.size == size && self.source == source { return; }
+        self.size = size;
+        self.source = source;
+        self.columns = (0..size[0]).map(|x| (2*x+1)*source[0]/(2*size[0])).collect();
+    }
+    pub(super) fn image(&self, pixel: impl Fn(usize) -> Color32) -> ColorImage {
+        let [w,h] = self.size;
+        let mut pixels = Vec::with_capacity(w*h);
+        for y in 0..h {
+            let row = ((2*y+1)*self.source[1]/(2*h))*self.source[0];
+            pixels.extend(self.columns.iter().map(|&x| pixel(row+x)));
+        }
+        ColorImage { size: self.size, pixels }
+    }
+}
+#[test]
+fn animated_texture_resizes_during_playback() {
+    let path = std::env::temp_dir().join(format!("888-resize-{}.gif", std::process::id()));
+    {
+        let mut enc = gif::Encoder::new(fs::File::create(&path).unwrap(), 800, 450,
+            &[0,0,0, 10,20,30]).unwrap();
+        for i in [0,1] {
+            enc.write_frame(&gif::Frame {width:800,height:450,delay:4,
+                buffer:vec![i;800*450].into(),..Default::default()}).unwrap();
+        }
+    }
+    let mut art = Art::load(path.clone(), None);
+    let ctx = Context::default();
+    for [w,h] in [[400,225],[800,450],[320,180]] {
+        let rect = Rect::from_min_size(Pos2::ZERO,vec2(w as f32,h as f32));
+        for _ in 0..30 {
+            let _ = ctx.run(RawInput::default(), |ctx| art.fit(ctx,rect));
+            let (im, _) = art.frames.recv_timeout(Duration::from_secs(3)).unwrap();
+            if im.size == [w,h] { break; }
+        }
+        assert_eq!(art.frames.recv_timeout(Duration::from_secs(3)).unwrap().0.size,[w,h]);
+    }
+    drop(art);
+    let _ = fs::remove_file(path);
+}
+#[test]
+fn gif_sampling_follows_window() {
+    let mut s = Sampling::default();
+    s.configure([1920,1080], (747u64<<32)|420);
+    let small = s.image(|i| {assert!(i < 1920*1080); Color32::WHITE});
+    assert_eq!(small.size, [747,420]);
+    assert_eq!(small.pixels.len(), 747*420);
+    s.configure([1920,1080], (3840u64<<32)|2160);
+    assert_eq!(s.size, [1920,1080]);
+}
 impl Art {
     fn load(path: PathBuf, rect: Option<Rect>) -> Self {
         let (tx, frames) = sync_channel(1);
+        let target = Arc::new(AtomicU64::new(0));
+        let display = target.clone();
         std::thread::spawn(move || {
             let send = |img: ::image::RgbaImage, delay| {
                 tx.send((
@@ -96,19 +163,22 @@ impl Art {
                 if path.file_name().is_some_and(|n| n == "loop.gif") {
                     if let Ok(bytes) = fs::read(&path) {
                         if let Some(p) = presets::COLLECTION.iter().find(|p| !p.animation.is_empty() && p.animation == bytes) {
-                            presets::play_loop(p.animation, &tx);
+                            presets::play_loop(p.animation, &tx, &display);
                             return;
                         }
                     }
                 }
                 // Cache short loops, but keep large animations streaming.
-                let mut cache = Vec::new();
-                let mut budget = if rect.is_some() {
+                let limit = if rect.is_some() {
                     4 * 1024 * 1024
                 } else {
                     16 * 1024 * 1024
                 };
+                let mut sampling = Sampling::default();
                 loop {
+                    let mut cache = Vec::new();
+                    let mut budget = limit;
+                    let initial = display.load(Relaxed);
                     let Ok(file) = fs::File::open(&path) else {
                         return;
                     };
@@ -121,15 +191,24 @@ impl Art {
                         let Ok(f) = frame else { return };
                         let (n, d) = f.delay().numer_denom_ms();
                         let rgba = f.into_buffer();
+                        let source = [rgba.width() as usize, rgba.height() as usize];
+                        sampling.configure(source, display.load(Relaxed));
+                        let image = if sampling.size == source {
+                            ColorImage::from_rgba_unmultiplied(source, rgba.as_raw())
+                        } else {
+                            let bytes = rgba.as_raw();
+                            sampling.image(|i| {
+                                let p = &bytes[i*4..i*4+4];
+                                Color32::from_rgba_unmultiplied(p[0],p[1],p[2],p[3])
+                            })
+                        };
+                        let bytes = image.pixels.len()*4;
                         let entry = (
-                            Arc::new(ColorImage::from_rgba_unmultiplied(
-                                [rgba.width() as usize, rgba.height() as usize],
-                                rgba.as_raw(),
-                            )),
+                            Arc::new(image),
                             Duration::from_millis((n / d).max(20) as u64),
                         );
-                        if budget >= rgba.len() {
-                            budget -= rgba.len();
+                        if budget >= bytes && initial == display.load(Relaxed) {
+                            budget -= bytes;
                             cache.push(entry.clone())
                         } else {
                             budget = 0;
@@ -141,8 +220,9 @@ impl Art {
                         count += 1;
                     }
                     if count >= 2 && cache.len() == count {
-                        loop {
+                        'cached: loop {
                             for entry in &cache {
+                                if display.load(Relaxed) != initial { break 'cached; }
                                 if tx.send(entry.clone()).is_err() {
                                     return;
                                 }
@@ -158,6 +238,8 @@ impl Art {
             }
         });
         Self {
+            target,
+            measured: None,
             frames,
             next: Instant::now(),
             texture: None,
@@ -166,8 +248,29 @@ impl Art {
             native: Default::default(),
         }
     }
+    fn fit(&mut self, ctx: &Context, rect: Rect) {
+        if rect.is_positive() && rect.is_finite() {
+            let px = rect.size() * ctx.pixels_per_point();
+            let w = px.x.ceil().max(1.) as u32;
+            let h = px.y.ceil().max(1.) as u32;
+            // Controls may share one GIF. Publish the largest use of the last frame.
+            let now = ctx.input(|i| i.time);
+            if let Some((time, width, height)) = self.measured {
+                if time == now {
+                    self.measured = Some((now, width.max(w), height.max(h)));
+                    return;
+                }
+                self.target.store(((width as u64)<<32) | height as u64, Relaxed);
+            } else {
+                self.target.store(((w as u64)<<32) | h as u64, Relaxed);
+            }
+            self.measured = Some((now, w, h));
+        }
+    }
     fn draw(&mut self, ctx: &Context, region: Option<Rect>) {
-        if Instant::now() >= self.next {
+        if let Some(rect) = region { self.fit(ctx, rect); }
+        // Batch layers with nearly identical deadlines into one window repaint.
+        if self.pending && Instant::now() + Duration::from_millis(3) >= self.next {
             match self.frames.try_recv() {
                 Ok((img, delay)) => {
                     if let Some(t) = &mut self.texture {
@@ -209,10 +312,10 @@ impl Art {
             }
         }
         if self.pending {
-            ctx.request_repaint_after(
+            animation_repaint(ctx,
                 self.next
                     .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(5)),
+                    .max(Duration::from_millis(10)),
             )
         }
     }
@@ -455,7 +558,16 @@ impl Theme {
             .unwrap_or(default)
     }
     pub fn paint(&mut self, ctx: &Context) {
+        self.paint_window(ctx, false);
+    }
+    pub fn paint_window(&mut self, ctx: &Context, covered: bool) {
         let c = self.color("fondo", "color", Color32::from_gray(24));
+        if !covered {
+            self.paint_background(ctx, c);
+        }
+        self.apply_style(ctx, c);
+    }
+    fn paint_background(&mut self, ctx: &Context, c: Color32) {
         ctx.layer_painter(LayerId::background())
             .rect_filled(ctx.screen_rect(), 0., c);
         let f = &self.data["fondo"];
@@ -488,7 +600,8 @@ impl Theme {
                 art.draw(ctx, Some(canvas))
             }
         }
-        // The Python overlay tints the bars. Do not mask the animated canvas.
+    }
+    fn apply_style(&self, ctx: &Context, c: Color32) {
         let text = self.color("texto", "color_lista", Color32::WHITE);
         let bg = self.color("botones", "color_fondo", c);
         let button_hover = self.color("botones", "color_hover", bg);
@@ -741,6 +854,7 @@ impl Theme {
                     let entry = self.layers.entry(path.to_owned()).or_insert_with(|| {
                         Art::load(root().join("themes").join(&self.name).join(path), None)
                     });
+                    entry.fit(ui.ctx(), rect);
                     entry.draw(ui.ctx(), Some(Rect::NOTHING));
                     if let Some(t) = &entry.texture {
                         ui.painter().image(
@@ -876,6 +990,7 @@ impl Theme {
             if let Some(path)=b["forma_custom_path"].as_str().filter(|s| !s.is_empty()) {
                 let mut shape=self.shape.borrow_mut();
                 let art=shape.get_or_insert_with(|| Art::load(root().join("themes").join(&self.name).join(path),None));
+                art.fit(ui.ctx(),rect);
                 art.draw(ui.ctx(),Some(Rect::NOTHING));
                 if let Some(tex)=art.texture.as_ref() {
                     painter.image(tex.id(),rect,Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),
@@ -990,6 +1105,7 @@ impl Theme {
                 continue;
             }
             let rect = art.rect.unwrap();
+            art.fit(ctx, rect);
             let frame = if Instant::now() >= art.next {
                 match art.frames.try_recv() {
                     Ok((img, d)) => {
@@ -1007,7 +1123,7 @@ impl Theme {
                 None
             };
             if art.pending {
-                ctx.request_repaint_after(
+                animation_repaint(ctx,
                     art.next
                         .saturating_duration_since(Instant::now())
                         .max(Duration::from_millis(6)),

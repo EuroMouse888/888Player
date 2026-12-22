@@ -10,7 +10,7 @@ pub struct Session {
     control: SystemMediaTransportControls,
     events: Receiver<SystemMediaTransportControlsButton>,
     token: i64,
-    last: Option<(String, String, bool)>,
+    last: Option<(String, String, MediaPlaybackStatus)>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -19,6 +19,9 @@ impl Drop for Session {
     }
 }
 impl Session {
+    pub(super) fn discard_previous_commands(&self) {
+        while self.events.try_recv().is_ok() {}
+    }
     fn new(owner: isize, ctx: Context) -> windows::core::Result<Self> {
         let interop =
             factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
@@ -47,8 +50,8 @@ impl Session {
             last: None,
         })
     }
-    fn sync(&mut self, t: &Track, playing: bool) -> windows::core::Result<()> {
-        let key = (t.title.clone(), t.artist.clone(), playing);
+    fn sync(&mut self, t: &Track, status: MediaPlaybackStatus) -> windows::core::Result<()> {
+        let key = (t.title.clone(), t.artist.clone(), status);
         if self.last.as_ref() == Some(&key) {
             return Ok(());
         }
@@ -57,16 +60,18 @@ impl Session {
         d.MusicProperties()?.SetTitle(&HSTRING::from(&t.title))?;
         d.MusicProperties()?.SetArtist(&HSTRING::from(&t.artist))?;
         d.Update()?;
-        self.control.SetPlaybackStatus(if playing {
-            MediaPlaybackStatus::Playing
-        } else {
-            MediaPlaybackStatus::Paused
-        })?;
+        self.control.SetPlaybackStatus(status)?;
         self.last = Some(key);
         Ok(())
     }
 }
 impl Player {
+    pub(super) fn media_pause(&mut self) {
+        if !self.starting() && self.start.is_some() {
+            streams::trace("windows_pause");
+            self.pause();
+        }
+    }
     pub fn system_media(&mut self, ctx: &Context) {
         use SystemMediaTransportControlsButton as B;
         if self.settings.data["windows_media"] != true || self.owner == 0 || self.queue.is_empty() {
@@ -83,21 +88,26 @@ impl Player {
                 }
             }
         }
+        let status = if self.starting() { MediaPlaybackStatus::Changing }
+            else if self.start.is_some() { MediaPlaybackStatus::Playing }
+            else if self.manually_paused { MediaPlaybackStatus::Paused }
+            else { MediaPlaybackStatus::Stopped };
         if let Some(s) = self.system.as_mut() {
             if let Some(t) = self.queue.get(self.index) {
-                let _ = s.sync(&self.lastfm.edited(t), self.start.is_some());
+                let _ = s.sync(&self.lastfm.edited(t), status);
             }
             if let Ok(b) = s.events.try_recv() {
                 match b {
                     B::Next => self.advance(false),
                     B::Previous => self.play(self.index.saturating_sub(1)),
-                    B::Pause => self.pause(),
+                    B::Pause => self.media_pause(),
                     B::Stop => {
+                        streams::trace("windows_stop");
                         self.stop();
                         self.resolve = None;
                         self.offset = 0.;
                     }
-                    B::Play if self.start.is_none() => {
+                    B::Play if self.start.is_none() && !self.loading() => {
                         if self.source.is_empty() {
                             self.play(self.index)
                         } else {

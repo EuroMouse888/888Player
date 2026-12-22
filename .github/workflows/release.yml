@@ -28,6 +28,11 @@ jobs:
             $_ -match '(\.(jsonl?|dat|sqlite|db)$|(^|/)(themes|cache|config|EBWebView|dist)/|cookies.*\.txt$)'
           }
           if ($private) { throw "Unexpected profile, theme or distribution files" }
+          foreach ($script in 'tools/stream_worker.py', 'tools/session_stream.py') {
+            if (!(Test-Path $script)) { throw "Missing playback helper: $script" }
+            python -m py_compile $script
+            if ($LASTEXITCODE -ne 0) { throw "Invalid Python helper: $script" }
+          }
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
             choco install ffmpeg -y --no-progress
           }
@@ -54,9 +59,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$env:GITHUB_REF_NAME" --verify-tag
-          "portable/888Player.exe"
-          "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
-          --title "888Player $env:GITHUB_REF_NAME"
-          --generate-notes
+        run: |
+          $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
+          $options = if (Test-Path $notes) { '--notes-file', $notes } else { '--generate-notes' }
+          gh release create "$env:GITHUB_REF_NAME" --verify-tag `
+            "portable/888Player.exe" "888Player-$env:GITHUB_REF_NAME-windows-x64.zip" `
+            --title "888Player $env:GITHUB_REF_NAME" @options

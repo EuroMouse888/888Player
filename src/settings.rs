@@ -74,6 +74,7 @@ pub struct Settings {
     pub size: [f32; 2],
     file: Option<PathBuf>,
     last: Value,
+    saved_account: Value,
     pub(super) changed: Option<Instant>,
     pub error: String,
 }
@@ -91,8 +92,35 @@ impl Settings {
                 }
             }
         }
+        result.saved_account = result.data["account"].clone();
         result.file = Some(file);
         result
+    }
+    fn save(&mut self) -> Result<(), String> {
+        let file = self.file.as_ref().unwrap();
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let lock = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            .open(file.with_extension("lock")).map_err(|e| e.to_string())?;
+        lock.try_lock().map_err(|e| e.to_string())?;
+        if file.try_exists().map_err(|e| e.to_string())? {
+            let disk = read(file)?;
+            if !disk.is_object() { return Err("Invalid preferences; original file preserved.".into()); }
+            if disk["account"] != self.saved_account && disk["account"] != self.data["account"] {
+                if self.data["account"] != self.saved_account {
+                    return Err("Account changed in another window. Reopen before editing accounts.".into());
+                }
+                // This instance has stale credentials. Keep its original baseline
+                // so further volume/theme changes cannot revert a newer login.
+                let mut merged = self.data.clone();
+                merged["account"] = disk["account"].clone();
+                return write(file, &merged);
+            }
+        }
+        write(file, &self.data)?;
+        self.saved_account = self.data["account"].clone();
+        Ok(())
     }
     pub fn theme(&self) -> theme::Theme {
         if let Some(name) = self.data["theme"].as_str() {
@@ -209,21 +237,34 @@ impl Player {
         if self.settings.file.is_none() {
             return;
         }
-        let prefs = json!({"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"radio_unheard":self.radio_unheard,"size":self.settings.size,"theme":self.theme.name,"account":self.account.preferences()});
-        let visual = json!({"opacity":self.theme.opacity,"row":self.theme.row,"stickers":self.theme.stickers});
         let s = &mut self.settings;
-        if s.last != prefs || s.data["themes"][&self.theme.name] != visual {
-            s.last = prefs;
-            for (k, v) in s.last.as_object().unwrap() {
-                s.data[k] = v.clone()
+        let last = &s.last;
+        let visual = &s.data["themes"][&self.theme.name];
+        let account_changed = !self.account.matches_preferences(&last["account"]);
+        if account_changed || last["volume"].as_f64() != Some(self.volume as f64)
+            || last["repeat"] != self.repeat || last["shuffle"] != self.shuffle
+            || last["radio_unheard"] != self.radio_unheard || last["theme"] != self.theme.name
+            || last["size"][0].as_f64() != Some(s.size[0] as f64)
+            || last["size"][1].as_f64() != Some(s.size[1] as f64)
+            || visual["opacity"] != self.theme.opacity || visual["stickers"] != self.theme.stickers
+            || visual["row"].as_f64() != Some(self.theme.row as f64)
+        {
+            let prefs = json!({"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"radio_unheard":self.radio_unheard,"size":s.size,"theme":self.theme.name});
+            for (k, v) in prefs.as_object().unwrap() {
+                s.last[k] = v.clone();
+                s.data[k] = v.clone();
             }
-            s.data["themes"][&self.theme.name] = visual;
+            if account_changed {
+                s.last["account"] = self.account.preferences();
+                s.data["account"] = s.last["account"].clone();
+            }
+            s.data["themes"][&self.theme.name] = json!({"opacity":self.theme.opacity,"row":self.theme.row,"stickers":self.theme.stickers});
             s.changed = Some(Instant::now())
         }
         if s.changed
             .is_some_and(|t| force || t.elapsed() >= Duration::from_millis(400))
         {
-            match write(s.file.as_ref().unwrap(), &s.data) {
+            match s.save() {
                 Ok(()) => {
                     s.changed = None;
                     s.error.clear()
@@ -237,6 +278,40 @@ impl Player {
         }
     }
 }
+#[cfg(windows)]
+#[test]
+fn stale_window_preserves_new_login_and_signout() {
+    let path = std::env::temp_dir().join(format!("888-stale-{}.dat", std::process::id()));
+    let mut a = Settings::load(path.clone());
+    a.data = json!({"account":{"active":0}});
+    a.save().unwrap();
+    let mut b = Settings::load(path.clone());
+    for active in [json!(1), Value::Null] {
+        a.data["account"]["active"] = active.clone();
+        a.save().unwrap();
+        b.data["volume"] = json!(40);
+        b.save().unwrap();
+        assert_eq!(read(&path).unwrap()["account"]["active"], active);
+    }
+    fs::remove_file(path.with_extension("lock")).unwrap();
+    fs::remove_file(path).unwrap();
+}
+#[test]
+#[ignore = "manual benchmark, synthetic profile only"]
+fn unchanged_preferences_benchmark() {
+    let mut p = Player::default();
+    p.settings.file = Some(std::env::temp_dir().join(format!("bench888-{}.dat",std::process::id())));
+    p.account.restore_preferences(&json!({"saved":[{"music":{"cookie":"x".repeat(8192)}}]}));
+    p.persist(false);
+    let start = Instant::now();
+    for _ in 0..10000 {
+        std::hint::black_box(&mut p).persist(false);
+    }
+    p.settings.file = None;
+    println!("10000 unchanged frames: {:?}", start.elapsed());
+}
+
+#[cfg(windows)]
 #[test]
 fn encrypted_restart() {
     let path = std::env::temp_dir().join(format!("oyt-{}-settings.dat", std::process::id()));

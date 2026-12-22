@@ -83,9 +83,9 @@ impl theme::Theme {
             uv,
             Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha),
         );
-        ctx.request_repaint_after(Duration::from_nanos(
+        animation_repaint(ctx, Duration::from_nanos(
             (tick + 1) * 1_000_000_000 / 30 - elapsed,
-        ));
+        ).max(Duration::from_millis(5)));
     }
 }
 

@@ -22,6 +22,13 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.0.7
+
+- Click a song cover or press Play once. If a direct stream fails, the player tries another format when available and can stream through yt-dlp automatically.
+- The player prepares likely selections in the background and buffers more audio to handle network interruptions.
+- Saved accounts reconnect on startup when enabled. Signing out leaves the account saved but inactive. Use **Forget** to remove it from the list.
+- Startup checks now include curl and verify that the Python playback tools work in the same isolated environment used by the player.
+
 ## New in 1.0.6
 
 - Drag video anywhere on the desktop with one Windows taskbar entry for the player.
@@ -230,8 +237,8 @@ On startup, 888Player checks the required tools and automatically installs missi
 <summary>Runtime dependencies and troubleshooting</summary>
 
 - FFmpeg and ffprobe handle audio, video, downloads and media inspection.
-- yt-dlp and Deno resolve YouTube streams. Python 3.11+ with the yt-dlp module supports streams requiring authentication.
-- WebView2 handles integrated sign-in. Windows supplies curl.exe.
+- yt-dlp and Deno resolve YouTube streams. Setup uses Python 3.11+ and installs yt-dlp and yt-dlp-ejs in a private environment if needed.
+- WebView2 handles integrated sign-in. Setup installs curl via WinGet if Windows does not provide it.
 - If WinGet is missing, install [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1) and select **Retry**.
 
 </details>
