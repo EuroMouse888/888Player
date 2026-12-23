@@ -2,7 +2,7 @@
   <img src="assets/icons/app.png" width="82" alt="">
 </p>
 <h1 align="center">888Player</h1>
-<p align="center">A customizable YouTube Music player for Windows 10 and 11.</p>
+<p align="center">A customizable YouTube Music player for Windows and Linux.</p>
 <p align="center">
   <a href="https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe"><strong>Download for Windows x64</strong></a>
   · <a href="https://github.com/EuroMouse888/888Player/releases/latest">ZIP &amp; release notes</a>
@@ -14,9 +14,14 @@
   <a href="#find-music">Discover</a> · <a href="#queue-and-playlists">Playlists</a> · <a href="#sound-and-video">Sound &amp; video</a> · <a href="#make-it-yours">Customization</a> · <a href="#lyrics-and-song-details">Lyrics</a> · <a href="#lastfm-and-local-history">Last.fm</a> · <a href="#accounts-and-privacy">Accounts</a>
 </p>
 
-**888Player** plays YouTube Music and local tracks on Windows. Search for a song, build a queue and keep its video beside your library. You can change the look of the player while the music continues.
+**888Player** plays YouTube Music and local tracks on Windows and Linux. Search for a song, build a queue and keep its video beside your library. You can change the look of the player while the music continues.
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
+
+## New in 1.0.9
+
+- [Linux x64 installation and dependencies](docs/LINUX.md). Download the `.deb` from [Releases](https://github.com/EuroMouse888/888Player/releases/latest).
+- Remembered YouTube Music accounts now save updated authentication cookies received during use. A changed account menu no longer automatically triggers a sign-in prompt. Revoked or expired sessions may require signing in again.
 
 ## New in 1.0.8
 
@@ -189,7 +194,9 @@ Each checkbox is independent. Turning one off keeps existing files. Choose a fol
 
 ## Accounts and privacy
 
-Open **Google account** to sign in through the private YouTube Music window. Other options include a session JSON file, pasted session data and Google OAuth. Treat session exports like passwords.
+Open **Google account** to sign in through the dedicated Windows YouTube Music window or use [Desktop OAuth](docs/LINUX.md#google-account) on either platform. Remembered Windows web sign-ins retain a separate WebView2 profile for renewal. Turning off **Remember new sign-ins** uses an incognito window for new web logins. Treat session exports like passwords.
+
+Version 1.0.9 migrates saved accounts into encrypted `sessions.dat` alongside the preferences file. Keep the data directory when replacing the executable. Google can still revoke or expire sign-ins.
 
 1. **Remember new sign-ins on this PC** defaults to on for new profiles. Older profiles with no saved accounts and both options off get both defaults once. You can turn them off again. Enable it before signing in to keep the account.
 2. Leave **Reconnect last account on startup** enabled to resume automatically after updates. A revoked or expired session may require a new sign-in.

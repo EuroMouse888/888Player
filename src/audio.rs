@@ -92,6 +92,8 @@ impl Mixer {
                 }
             }
             let [l, r] = pair.map(|x| (x * gain).clamp(-1., 1.));
+            #[cfg(all(test,target_os="linux"))]
+            if l.abs()>0.001 || r.abs()>0.001 { SIGNAL.store(true,Relaxed); }
             if channels == 1 {
                 dst[0] = T::from_sample((l + r) * 0.5)
             } else {
@@ -102,6 +104,50 @@ impl Mixer {
             frames += 1;
         }
         self.clock.frames.fetch_add(frames, Relaxed);
+    }
+}
+#[cfg(all(test,target_os="linux"))]
+static SIGNAL:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(test,target_os="linux"))]
+#[test]
+#[ignore = "Debian VM playback with virtual ALSA output"]
+fn vm_playback(){
+    fn play(url:String)->Result<(),String>{
+        SIGNAL.store(false,Relaxed);
+        let mut p=Player::default();
+        p.volume=30.;
+        p.settings.data=serde_json::json!({"preload":false});
+        p.results.push(Track{url,len:180.,..Default::default()});
+        p.select_track(0,false);
+        let start=Instant::now();
+        while start.elapsed()<Duration::from_secs(65){
+            p.poll();
+            if !p.playback_error.is_empty(){return Err(p.playback_error.clone())}
+            if p.pos()>=5. && SIGNAL.load(Relaxed){
+                println!("PCM_OK {:.2}s",p.pos());
+                return Ok(())
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        Err("Tiempo de espera agotado".into())
+    }
+    if std::env::var_os("VM_LOGIN").is_some(){
+        let (_tx,rx)=channel();
+        let mut source=linux::login_window(&rx).unwrap();
+        linux::verify_login(&rx,||music::account(&mut source,Some("YouTube Music"))).unwrap();
+        music::use_session(Some(source));
+    }else{
+        play("/tmp/example.mp3".into()).unwrap();
+        println!("LOCAL_OK");
+    }
+    match play(format!("{}dQw4w9WgXcQ",music::VIDEO)){
+        Ok(())=>println!("YOUTUBE_OK"),
+        Err(e)=>{
+            let reason=if streams::verification_required(&e){"VERIFICATION"}else if e.starts_with("YouTube session:"){"SESSION"}else{"STREAM"};
+            println!("FAILED_{reason}");
+            panic!("Playback failed");
+        }
     }
 }
 #[test]

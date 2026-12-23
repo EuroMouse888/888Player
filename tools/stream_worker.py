@@ -2,6 +2,8 @@
 import json
 import re
 import sys
+if sys.platform == "linux":
+    sys.path.insert(0, "/usr/lib/player888/python")
 import yt_dlp
 
 options = {
@@ -31,6 +33,7 @@ with yt_dlp.YoutubeDL(options) as client:
             )
             result = {
                 "url": data["url"],
+                "duration": data.get("duration"),
                 "formats": [
                     {k: f.get(k) for k in ("url", "height", "fps", "protocol", "vcodec", "acodec", "has_drm")}
                     for f in data.get("formats", [])
@@ -38,5 +41,6 @@ with yt_dlp.YoutubeDL(options) as client:
                 ],
             }
         except Exception as error:
-            result = {"age": "confirm your age" in str(error).lower()}
+            message = str(error).lower()
+            result = {"age": "confirm your age" in message, "verification": "not a bot" in message}
         print(json.dumps(result, separators=(",", ":")), flush=True)

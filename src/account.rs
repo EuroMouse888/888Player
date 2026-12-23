@@ -27,8 +27,63 @@ pub struct Account {
     mode: String,
     selected: Option<usize>,
     pub(super) checking: bool,
+    auto_connecting: bool,
+    pub(super) startup_library: Option<Receiver<(bool,Result<music::Page,String>)>>,
+    #[cfg(all(windows,feature="distribution"))]
+    recovery_attempted: bool,
 }
 impl Account {
+    #[cfg(target_os="linux")]
+    fn linux_login_ui(&mut self,ui:&mut Ui) {
+        let response=ui.add_sized([ui.available_width(),42.],Button::new(
+            RichText::new(tr("Sign in with Google in browser")).strong().size(17.)));
+        #[cfg(test)]
+        ui.ctx().data_mut(|d|d.insert_temp(Id::new("browser-login-button"),response.rect));
+        if response.clicked() {
+            self.connect("signin",ui.ctx());
+        }
+        ui.label(tr("A Google sign-in window opens. Log in and it closes by itself once connected."));
+        ui.weak(tr("Linux may ask for permission to install WebKitGTK the first time."));
+        ui.separator();
+    }
+    fn browser_login_ui(&mut self,ui:&mut Ui) {
+        let response=ui.add_sized([ui.available_width(),42.],Button::new(
+            RichText::new(tr("Connect with Desktop OAuth")).strong().size(17.)));
+        #[cfg(all(test,windows))]
+        ui.ctx().data_mut(|d|d.insert_temp(Id::new("browser-login-button"),response.rect));
+        if response.clicked() {
+            if std::path::Path::new(self.file.trim().trim_matches('"')).is_file() {
+                self.connect("desktop",ui.ctx());
+            } else {
+                self.message="Select a Google Desktop OAuth client JSON first".into();
+            }
+        }
+        ui.label(tr("Choose your Google Desktop OAuth client JSON. Approve access in your browser and return to 888Player."));
+        ui.horizontal_wrapped(|ui|{
+            if ui.button(tr("Choose Desktop OAuth JSON")).clicked() {
+                choose_json(&mut self.file);
+            }
+            ui.hyperlink_to(tr("Create OAuth client"),"https://console.cloud.google.com/auth/clients");
+        });
+        ui.add(TextEdit::singleline(&mut self.file).desired_width(ui.available_width()));
+        ui.separator();
+    }
+    fn recovery_attempted_reset(&mut self) {
+        #[cfg(all(windows,feature="distribution"))]
+        {self.recovery_attempted=false;}
+    }
+    pub(super) fn sync_session(&mut self) {
+        if let Some((old,new))=music::take_rotation() {
+            self.apply_rotation(&old,new);
+        }
+    }
+    fn apply_rotation(&mut self,old:&Value,new:Value) {
+        if let Some(entry)=self.active.and_then(|i|self.saved.get_mut(i)) {
+            if entry["music"]==*old && self.google.is_none() {
+                entry["music"]=new;
+            }
+        }
+    }
     // Compare borrowed fields without serializing saved sessions on each repaint.
     pub fn matches_preferences(&self, v: &Value) -> bool {
         v["cookies"] == self.cookies && v["file"] == self.file
@@ -103,6 +158,7 @@ impl Account {
         Some((name, None, Some(source.clone())))
     }
     fn connect(&mut self, mode: &str, ctx: &Context) {
+        self.auto_connecting=false;
         let (tx, rx) = channel();
         let (stop, cancel) = channel();
         let (notice, code) = channel();
@@ -112,10 +168,14 @@ impl Account {
         self.code = None;
         self.device = Some(code);
         self.mode = mode.into();
-        if mode != "saved" {
+        if !matches!(mode,"saved"|"renew") {
             self.selected = None
         }
         let stored = self.selected.and_then(|i| self.saved.get(i)).cloned();
+        #[cfg(all(windows,feature="distribution"))]
+        let profile=if mode=="renew" {
+            stored.as_ref().and_then(|v|v["music"]["profile"].as_str()).map(str::to_owned)
+        } else {self.save_login.then(google::random)};
         let mode = mode.to_owned();
         let browser = self.browser;
         let cookies = self.cookies.clone();
@@ -126,13 +186,13 @@ impl Account {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let run = || -> Result<Connected, String> {
-                if let Some(v) = stored {
+                if let Some(v) = stored.as_ref().filter(|_|mode=="saved") {
                     if v["oauth"].is_object() {
                         let s = Session::new(v["oauth"].clone());
                         return Ok((s.name()?, Some(s), None));
                     }
-                    let source = v["music"].clone();
-                    return Ok((music::account(&source)?, None, Some(source)));
+                    let mut source = v["music"].clone();
+                    return Ok((music::account(&mut source,v["name"].as_str())?, None, Some(source)));
                 }
                 if mode == "paste" {
                     let cookie = paste
@@ -146,20 +206,30 @@ impl Account {
                             "Paste the Cookie header from a YouTube Music request".into()
                         );
                     }
-                    let source = json!({"cookie":cookie});
-                    return Ok((music::account(&source)?, None, Some(source)));
+                    let mut source = json!({"cookie":cookie});
+                    return Ok((music::account(&mut source,None)?, None, Some(source)));
+                }
+                #[cfg(target_os="linux")]
+                if mode=="signin" {
+                    if cfg!(test) {return Err("Sign-in cancelled".into())}
+                    let mut source=linux::login_window(&cancel)?;
+                    let name=linux::verify_login(&cancel,||music::account(&mut source,Some("YouTube Music")))?;
+                    return Ok((name,None,Some(source)));
                 }
                 #[cfg(windows)]
-                if mode == "signin" {
+                if mode == "signin" || mode=="renew" {
                     #[cfg(all(windows,feature="distribution"))]
-                    let source = {
-                        let tmp = std::env::temp_dir()
-                            .join(format!("888player-login-{}.json", std::process::id()));
-                        let _ = std::fs::remove_file(&tmp);
+                    let mut source = {
+                        let tmp = std::env::temp_dir().join(format!("888player-login-{}.dat",google::random()));
                         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                        let status = cmd(&exe.to_string_lossy())
-                            .args(["--login-helper", &tmp.to_string_lossy()])
-                            .status()
+                        let mut helper=cmd(&exe.to_string_lossy());
+                        helper.arg("--login-helper").arg(&tmp);
+                        if let Some(id)=&profile {helper.arg(id);}
+                        if mode=="renew" {
+                            if profile.is_none(){return Err("Missing profile".into())}
+                            helper.arg("restore");
+                        }
+                        let status = helper.status()
                             .map_err(|e| format!("Cannot start the sign-in window: {e}"))?;
                         if !status.success() && !tmp.is_file() {
                             return Err("The sign-in window was closed".into());
@@ -168,17 +238,21 @@ impl Account {
                             "Sign-in cancelled. Log in to YouTube Music in the window and wait for it to close by itself."
                         })?;
                         let _ = std::fs::remove_file(&tmp);
-                        serde_json::from_slice::<Value>(&google::protect(&bytes, false)?)
-                            .map_err(|_| "Could not read the sign-in result")?
+                        let mut source=serde_json::from_slice::<Value>(&google::protect(&bytes, false)?)
+                            .map_err(|_| "Could not read the sign-in result")?;
+                        if let Some(id)=profile {source["profile"]=id.into();}
+                        source
                     };
                     #[cfg(all(windows,not(feature="distribution")))]
-                    let source: Value = { return Err("Use a distribution build for private sign-in or select a JSON file.".into()) };
-                    return Ok((music::account(&source)?, None, Some(source)));
+                    let mut source: Value = { return Err("Use a distribution build for private sign-in or select a JSON file.".into()) };
+                    let name=music::account(&mut source,stored.as_ref().and_then(|v|v["name"].as_str()))?;
+                    return Ok((name, None, Some(source)));
                 }
                 if mode == "json" {
                     let path = PathBuf::from(cookies.trim().trim_matches('"'));
-                    let source = music::read_session(&path)?;
-                    return Ok((music::account(&source)?, None, Some(source)));
+                    let mut source = music::read_session(&path)?;
+                    if let Some(fields)=source.as_object_mut() {fields.remove("profile");}
+                    return Ok((music::account(&mut source,None)?, None, Some(source)));
                 }
                 let session = match mode.as_str() {
                     "restore" => Session::restore()?,
@@ -186,7 +260,9 @@ impl Account {
                     "device" => Session::device(client, secret, notice, cancel)?,
                     _ => Session::login(browser, file, ctx.clone(), cancel)?,
                 };
-                Ok((session.name()?, Some(session), None))
+                // A failed channel lookup must not discard a new offline grant.
+                let name=session.name().unwrap_or_else(|_|"Google (OAuth)".into());
+                Ok((name, Some(session), None))
             };
             let _ = tx.send(run());
             ctx.request_repaint();
@@ -194,6 +270,16 @@ impl Account {
     }
 }
 impl Player {
+    #[cfg(all(windows,feature="distribution"))]
+    fn renew_profile(&mut self,ctx:&Context,index:usize)->bool {
+        if self.account.recovery_attempted || self.account.task.is_some() ||
+            !self.account.saved.get(index).and_then(|v|v["music"]["profile"].as_str())
+                .and_then(weblogin::profile_dir).is_some_and(|p|p.is_dir()) {return false}
+        self.account.recovery_attempted=true;
+        self.account.selected=Some(index);
+        self.account.connect("renew",ctx);
+        true
+    }
     pub(super) fn library_failed(&mut self, error: String) {
         self.account.checking = false;
         self.status = error.clone();
@@ -202,12 +288,18 @@ impl Player {
             "invalid authentication credentials", "login required", "sign in to confirm"]
             .iter().any(|text| lower.contains(text))
         {
+            #[cfg(all(windows,feature="distribution"))]
+            if let (Some(ctx),Some(index))=(self.repaint.clone(),self.account.active) {
+                if self.renew_profile(&ctx,index){return}
+            }
             self.account.message = format!("{error} Sign in again. Your saved profile is still on this PC.");
             self.account.open = true;
         }
     }
 
     fn clear_account(&mut self) {
+        self.account.startup_library=None;
+        self.account.sync_session();
         self.liked.clear();
         self.pending_rating = None;
         self.account.checking = false;
@@ -220,6 +312,7 @@ impl Player {
         self.page = None;
         self.library = Default::default();
         self.deck.clear();
+        self.video=Default::default();
         self.queue.clear();
         self.remove_on_finish = false;
         self.results.clear();
@@ -242,6 +335,7 @@ impl Player {
         self.lastfm.reset();
     }
     pub fn account_ui(&mut self, ctx: &Context) {
+        self.account.sync_session();
         if self.restore_account {
             self.restore_account = false;
             let a = &mut self.account;
@@ -254,32 +348,52 @@ impl Player {
             if a.cookies.is_empty() {
                 a.cookies = theme::root().join("cookiesYT.json").display().to_string()
             }
-            if let Some((name, session, source)) = a.startup_session() {
-                music::use_session(source);
-                a.google = session;
-                a.name = name;
-                a.checking = true;
-                self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
-            } else if a.auto && a.active.is_some() {
+            if a.auto && a.active.is_some() {
+                streams::trace("startup_reconnect");
                 a.selected = a.active;
-                a.connect("saved", ctx)
+                a.connect("saved", ctx);
+                a.auto_connecting=true;
             } else if a.auto && a.saved.is_empty() && Session::exists() {
                 a.connect("restore", ctx)
+            }
+        }
+        if let Some((done,result))=self.account.startup_library.as_ref().and_then(|r|r.try_iter().last()){
+            if done && result.as_ref().is_ok_and(|p|!p.links.is_empty()){
+                streams::trace("startup_playlists_ready");
+            }
+            if done { self.account.startup_library=None; self.account.checking=false; }
+            match result {
+                Ok(page) if self.section=="FEmusic_liked_playlists"=>self.receive_page(page,done),
+                Ok(page)=>self.playlists=page.links,
+                Err(error)=>self.library_failed(error),
             }
         }
         if let Some(code) = self.account.device.as_ref().and_then(|r| r.try_recv().ok()) {
             self.account.code = Some(code)
         }
-        if let Some(result) = self.account.task.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(result) = self.account.task.as_ref().and_then(|r| match r.try_recv() {
+            Ok(result)=>Some(result),
+            Err(TryRecvError::Disconnected)=>Some(Err("Sign-in interrupted. Please try again.".into())),
+            Err(TryRecvError::Empty)=>None
+        }) {
             self.account.task = None;
+            let automatic=std::mem::take(&mut self.account.auto_connecting);
+            let result=if automatic {
+                result.or_else(|error| {
+                    if error.starts_with("Cannot reach") || error.starts_with("Invalid YouTube Music response"){
+                        self.account.startup_session().ok_or(error)
+                    }else{Err(error)}
+                })
+            }else{result};
             self.account.cancel = None;
             self.account.code = None;
             match result {
                 Ok((name, session, source)) => {
                     self.account.message.clear();
                     let restoring = self.account.mode == "restore";
-                    self.clear_account();
-                    if restoring || self.account.save_login || self.account.mode == "saved" {
+                    if !automatic { self.clear_account(); }
+                    if self.account.mode!="renew" { self.account.recovery_attempted_reset(); }
+                    if restoring || self.account.save_login || matches!(self.account.mode.as_str(),"saved"|"renew") {
                         self.account.remember(&name, session.as_ref(), source.as_ref());
                     } else {
                         self.account.active = None;
@@ -287,6 +401,7 @@ impl Player {
                     music::use_session(source);
                     self.account.google = session;
                     self.account.name = name;
+                    if automatic {streams::trace("startup_connected");}
                     self.account.open = false;
                     self.persist(true);
                     if restoring && self.settings.error.is_empty() && self.settings.data.is_object()
@@ -295,21 +410,51 @@ impl Player {
                             self.status = e
                         }
                     }
-                    self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
+                    if automatic && (!self.section.is_empty() || self.search.is_some() || !self.queue.is_empty() || !self.results.is_empty()){
+                        let session=self.account.google.clone();
+                        let (tx,rx)=channel();
+                        self.account.startup_library=Some(rx);
+                        let ctx=ctx.clone();
+                        std::thread::spawn(move||{
+                            let result=playlist::load_library(
+                                ||playlist::browse("FEmusic_liked_playlists",session.clone(),&|_|true),std::thread::sleep);
+                            let _=tx.send((true,result));
+                            ctx.request_repaint();
+                        });
+                    }else{
+                        self.browse("Playlists".into(), "FEmusic_liked_playlists".into());
+                        if automatic {
+                            self.account.checking=true;
+                            self.account.startup_library=self.page.take();
+                        }
+                    }
                 }
                 Err(e) => {
-                    self.account.message = e;
+                    #[cfg(all(windows,feature="distribution"))]
+                    if self.account.mode=="saved" {
+                        if let Some(i)=self.account.selected {
+                            if self.renew_profile(ctx,i){return}
+                        }
+                    }
+                    self.account.message = if self.account.mode=="renew" {
+                        "Could not renew this session. Sign in again with Google.".into()
+                    } else {e};
                     self.account.open = true
                 }
             }
         }
         let mut open = self.account.open;
         desktop::dialog(ctx, "Google account", &mut open, [535., 660.], |ui| {
+            #[cfg(target_os="linux")]
+            if self.account.task.is_none() {
+                ui.add_enabled_ui(self.pending_change.is_none(),|ui|self.account.linux_login_ui(ui));
+            }
             if self.account.task.is_none() {
                 if ui.checkbox(&mut self.account.save_login, crate::tr("Remember new sign-ins on this PC")).changed() && self.account.save_login {
                     self.account.auto = true;
                 }
             }
+            #[cfg(windows)]
             if self.account.name.is_empty() && self.account.task.is_none() {
                 if ui
                     .button(RichText::new(crate::tr("Sign in with Google")).strong().size(18.))
@@ -362,6 +507,7 @@ impl Player {
                 ui.heading(&self.account.name);
                 ui.horizontal(|ui| {
                     if ui.button(crate::tr("Refresh playlists")).clicked() {
+                        self.account.startup_library=None;
                         self.account.message.clear();
                         self.account.checking = true;
                         self.library.cache.clear();
@@ -417,18 +563,30 @@ impl Player {
                 } else if self.account.active.is_some_and(|n| n > i) {
                     self.account.active = self.account.active.map(|n| n - 1)
                 }
-                self.account.saved.remove(i);
-                self.persist(true)
+                let _removed=self.account.saved.remove(i);
+                self.persist(true);
+                #[cfg(all(windows,feature="distribution"))]
+                if self.settings.error.is_empty() {
+                    if let Some(path)=_removed["music"]["profile"].as_str().and_then(weblogin::profile_dir) {
+                        if path.exists() && std::fs::remove_dir_all(path).is_err(){
+                            self.account.message="Could not remove local WebView profile".into();
+                        }
+                    }
+                }
             }
             if let Some(i) = pick {
+                self.account.recovery_attempted_reset();
                 self.account.selected = Some(i);
                 self.account.connect("saved", ctx)
             }
-            ui.hyperlink_to(
-                tr("Manage access at Google"),
-                "https://myaccount.google.com/connections",
-            );
+            if !self.account.saved.is_empty() || !self.account.name.is_empty() {
+                ui.hyperlink_to(tr("Manage permissions only (does not sign in)"),
+                    "https://myaccount.google.com/connections");
+            }
             ui.separator();
+            ui.collapsing(tr("Advanced: OAuth and JSON"), |ui| {
+                ui.heading(tr("Google sign-in (Desktop OAuth)"));
+                self.account.browser_login_ui(ui);
             ui.heading("YouTube Music");
             if theme::root().join("config/oauth.json").is_file()
                 && ui.button(crate::tr("Import 888Player OAuth")).clicked()
@@ -436,7 +594,7 @@ impl Player {
                 self.account.connect("python", ctx)
             }
             #[cfg(target_os="linux")]
-            { self.account.json = true; ui.label(crate::tr("Use a JSON file or the OAuth section below on Linux.")); }
+            { self.account.json = true; ui.label(tr("Existing YouTube Music session JSON (optional)")); }
             #[cfg(windows)]
             ui.horizontal(|ui| {
                 ui.radio_value(&mut self.account.json, true, tr("JSON file"));
@@ -509,6 +667,7 @@ impl Player {
                     "https://console.cloud.google.com/auth/clients",
                 );
             });
+            });
             ui.separator();
             if ui.button(crate::tr("Last.fm scrobbling...")).clicked() {
                 self.lastfm.open = true;
@@ -543,7 +702,38 @@ fn saved_accounts_roundtrip() {
     assert_eq!(b.active, Some(0));
 }
 
-#[cfg(windows)]
+#[cfg(target_os="linux")]
+#[test]
+#[ignore = "Manual verification inside a disposable Debian VM only"]
+fn vm_library_restart(){
+    assert_eq!(std::env::var("XDG_DATA_HOME").as_deref(),Ok("/tmp/user/verification"));
+    let path=settings::location("preferences.dat");
+    let vault=settings::location("sessions.dat");
+    let restore=std::env::var("VERIFY_PHASE").unwrap()=="restore";
+    assert_eq!(vault.exists(),restore);
+    linux::prepare_data_dir().unwrap();
+    let mut p=Player::default();
+    p.settings=settings::Settings::load(path);
+    p.restore_preferences();
+    let (_tx,rx)=channel();
+    let mut source=if restore {
+        p.account.startup_session().expect("restore").2.unwrap()
+    }else{
+        linux::login_window(&rx).expect("login")
+    };
+    let name=linux::verify_login(&rx,||music::account(&mut source,Some("YouTube Music"))).unwrap();
+    if !restore {
+        p.account.remember(&name,None,Some(&source));
+        p.persist(true);
+        assert!(vault.is_file());
+    }
+    music::use_session(Some(source));
+    let page=music::browse("FEmusic_liked_playlists").unwrap();
+    let count=page.links.iter().filter(|(_,id)|id.starts_with("VL")).count();
+    assert!(count>0);
+    std::fs::write(settings::location("verified-count"),count.to_string()).unwrap();
+}
+
 #[test]
 fn encrypted_account_survives_restart_and_upgrade() {
     let path = std::env::temp_dir().join(format!("888-account-{}.dat", std::process::id()));
@@ -557,6 +747,10 @@ fn encrypted_account_survives_restart_and_upgrade() {
     drop(p);
     let bytes = std::fs::read(&path).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-restart-cookie"));
+    let vault=path.with_extension("sessions.dat");
+    let bytes=std::fs::read(&vault).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-restart-cookie"));
+    std::fs::remove_file(&path).unwrap();
 
     for _ in 0..2 {
         let mut next = Player::default();
@@ -567,9 +761,61 @@ fn encrypted_account_survives_restart_and_upgrade() {
         assert!(oauth.is_none());
         assert_eq!(music.as_ref(), Some(&source));
     }
+    std::fs::remove_file(vault).unwrap();
     std::fs::remove_file(path).unwrap();
 }
 
+#[test]
+fn browser_login_button_visible_and_clickable() {
+    let ctx=Context::default();
+    let mut account=Account::default();
+    // A real file with no OAuth credentials exercises the click without
+    // launching a browser or contacting Google.
+    let path=std::env::temp_dir().join(format!("888-login-test-{}.json",google::random()));
+    std::fs::write(&path,b"{}").unwrap();
+    account.file=path.to_string_lossy().into_owned();
+    let mut frame=|events|{
+        let _=ctx.run(RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(385.,340.))),
+            events,..Default::default()},|ctx|{
+            CentralPanel::default().show(ctx,|ui|{
+                #[cfg(target_os="linux")]
+                account.linux_login_ui(ui);
+                #[cfg(windows)]
+                account.browser_login_ui(ui);
+            });
+        });
+    };
+    frame(vec![]);
+    let rect=ctx.data(|d|d.get_temp::<Rect>(Id::new("browser-login-button")).unwrap());
+    assert!(rect.top()<30. && rect.width()>300.);
+    let pos=rect.center();
+    frame(vec![Event::PointerMoved(pos)]);
+    for pressed in [true,false] {
+        frame(vec![Event::PointerButton{pos,pressed,button:PointerButton::Primary,modifiers:Modifiers::NONE}]);
+    }
+    #[cfg(windows)]
+    assert_eq!(account.mode,"desktop");
+    #[cfg(target_os="linux")]
+    assert_eq!(account.mode,"signin");
+    assert!(account.task.take().unwrap().recv_timeout(Duration::from_secs(3)).unwrap().is_err());
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn refreshed_login_survives_upgrade_and_ignores_stale_responses() {
+    let mut account=Account::default();
+    account.restore_preferences(&Value::Null);
+    let old=json!({"cookie":"SID=old"});
+    let new=json!({"cookie":"SID=new"});
+    account.remember("A",None,Some(&old));
+    account.apply_rotation(&old,new.clone());
+    account.apply_rotation(&old,json!({"cookie":"SID=late"}));
+    let mut next=Account::default();
+    next.restore_preferences(&account.preferences());
+    assert_eq!(next.startup_session().unwrap().2,Some(new.clone()));
+    next.remember("B",None,Some(&old));
+    next.apply_rotation(&new,Value::Null);
+    assert_eq!(next.startup_session().unwrap().2,Some(old));
+}
 #[test]
 fn failed_library_load_preserves_remembered_account() {
     let mut p = Player::default();
@@ -585,6 +831,33 @@ fn failed_library_load_preserves_remembered_account() {
     assert!(p.account.startup_session().is_some());
 }
 
+#[test]
+fn startup_selects_saved_account_without_a_click(){
+    let mut p=Player::default();
+    p.account.restore_preferences(&Value::Null);
+    // Missing auth header fails locally without a network request.
+    p.account.remember("A",None,Some(&json!({"cookie":"synthetic"})));
+    p.account.remember("B",None,Some(&json!({"cookie":"synthetic2"})));
+    p.restore_account=true;
+    p.account_ui(&Context::default());
+    assert_eq!(p.account.mode,"saved");
+    assert_eq!(p.account.selected,Some(1));
+    assert!(!p.restore_account);
+}
+#[test]
+fn startup_library_does_not_replace_an_open_search(){
+    let mut p=Player::default();
+    let (tx,rx)=channel();
+    p.account.startup_library=Some(rx);
+    p.results.push(Track{title:"Search".into(),..Default::default()});
+    let mut page=music::Page::default();
+    page.links.push(("Test".into(),"VLexample".into()));
+    tx.send((true,Ok(page))).unwrap();
+    p.account_ui(&Context::default());
+    assert_eq!(p.playlists.len(),1);
+    assert_eq!(p.results[0].title,"Search");
+    assert!(p.account.startup_library.is_none());
+}
 #[test]
 fn startup_respects_signout_and_reconnect_choice() {
     let mut a = Account::default();

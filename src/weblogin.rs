@@ -44,19 +44,27 @@ fn read_session(webview: &wry::WebView) -> Option<Value> {
     }
 }
 
-pub fn login_window() -> Result<Value, String> {
+pub fn profile_dir(id:&str) -> Option<PathBuf> {
+    if id.len()!=43 || !id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')) {return None}
+    Some(settings::location("preferences.dat").parent()?.join("SignInWeb").join(id))
+}
+pub fn login_window(id:Option<&str>, restoring:bool) -> Result<Value, String> {
+    let persistent=id.and_then(profile_dir);
+    if restoring && !persistent.as_ref().is_some_and(|p|p.is_dir()) {return Err("Missing profile".into())}
     // The sign-in runs on a worker thread, which Windows requires to opt in to.
     let mut builder = tao::event_loop::EventLoopBuilder::new();
     builder.with_any_thread(true);
     let mut event_loop = builder.build();
     let window = WindowBuilder::new()
         .with_title("Sign in to YouTube Music - 888Player")
+        .with_visible(!restoring)
         .with_inner_size(tao::dpi::LogicalSize::new(1000.0, 800.0))
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
-    let mut profile = wry::WebContext::new(Some(settings::location("SignInWeb")));
+    let private=persistent.is_none();
+    let mut profile = wry::WebContext::new(Some(persistent.unwrap_or_else(||settings::location("SignInWeb"))));
     let webview = WebViewBuilder::with_web_context(&mut profile)
-        .with_incognito(true)
+        .with_incognito(private)
         .with_url("https://music.youtube.com/")
         .build(&window)
         .map_err(|e| {
@@ -68,9 +76,14 @@ pub fn login_window() -> Result<Value, String> {
     let out = result.clone();
     let ready = Rc::new(RefCell::new(None::<Instant>));
     let since = ready.clone();
+    let began=Instant::now();
     event_loop.run_return(move |event, _elwt, control_flow| {
         // Check twice a second so the window closes itself once signed in.
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
+        if restoring && began.elapsed()>Duration::from_secs(15) {
+            *control_flow=ControlFlow::Exit;
+            return;
+        }
         if let Event::WindowEvent {
             event: WindowEvent::CloseRequested,
             ..
@@ -83,13 +96,13 @@ pub fn login_window() -> Result<Value, String> {
             // Make sure we end up on YouTube Music so every session cookie is
             // set before we grab them.
             let url = webview.url().unwrap_or_default();
-            if !url.contains("music.youtube.com") {
+            if !url.starts_with("https://music.youtube.com/") {
                 let _ = webview.load_url("https://music.youtube.com/");
                 *since.borrow_mut() = None;
                 return;
             }
             let started = *since.borrow_mut().get_or_insert_with(Instant::now);
-            if started.elapsed() >= Duration::from_millis(1200) {
+            if started.elapsed() >= Duration::from_millis(if restoring {3000} else {1800}) {
                 *out.borrow_mut() = Some(session);
                 *control_flow = ControlFlow::Exit;
             }

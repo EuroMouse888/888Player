@@ -18,9 +18,11 @@ pub struct Video {
     size: [usize; 2],
     fps: f32,
     display: Option<[usize; 2]>,
+    resize_since: Option<Instant>,
     sampling: theme::Sampling,
     waiting: Option<Instant>,
     fallback: bool,
+    refreshed: bool,
 }
 impl Drop for Video {
     fn drop(&mut self) {
@@ -48,6 +50,9 @@ fn video_source(link: &str, fallback: bool, height: u32) -> Result<String, Strin
     if link.starts_with(music::VIDEO) {
         if !fallback {
             return streams::lookup(link, height);
+        }
+        if music::signed_in_playback(){
+            return streams::account_video(link,height);
         }
         let format = format!("best[height<={height}]/bestvideo[height<={height}]/worstvideo/worst");
         extract(
@@ -112,9 +117,18 @@ impl Video {
         self.started = None;
         self.waiting = None;
     }
-    fn decode(&mut self, start: Instant, at: f32, theme: &theme::Theme) {
+    fn output_size(&self, theme:&theme::Theme)->[usize;2] {
         let w = theme.num("video_panel", "res_w", 640.).clamp(120., 3840.) as usize;
         let h = theme.num("video_panel", "res_h", 360.).clamp(90., 2160.) as usize;
+        let [dw,dh]=self.display.unwrap_or([w,h]);
+        // The viewport stretches the frame to its actual physical pixel size.
+        // Keep the selected source quality and avoid transferring invisible pixels.
+        [w.min((dw.max(120)+1)&!1),h.min((dh.max(90)+1)&!1)]
+    }
+    fn decode(&mut self, start: Instant, at: f32, theme: &theme::Theme) {
+        let [w,h]=self.output_size(theme);
+        self.resize_since=None;
+        if self.size!=[w,h] {self.pixels=None;}
         let limit = theme.num("video_panel", "fps", 60.).clamp(1., 60.);
         let fps = streams::source_fps(&self.url, &self.source).unwrap_or(limit).min(limit);
         self.fps = fps;
@@ -223,7 +237,17 @@ impl Video {
         }
     }
     fn failed(&mut self, msg: String) {
-        if !self.fallback && self.url.starts_with(music::VIDEO) {
+        if streams::verification_required(&msg) || msg.starts_with("YouTube session:") {
+            self.stop();
+            self.resolve=None;
+            self.source.clear();
+            self.status=if streams::verification_required(&msg){streams::VERIFY.into()}else{msg};
+        } else if self.url.starts_with(music::VIDEO) && !self.refreshed && self.fallback {
+            self.refreshed=true;
+            streams::forget(&self.url);
+            streams::trace("video_refresh");
+            self.resolve_stream(false)
+        } else if !self.fallback && self.url.starts_with(music::VIDEO) {
             self.resolve_stream(true)
         } else {
             self.stop();
@@ -239,7 +263,11 @@ impl Video {
         start: Option<Instant>,
         position: f32,
     ) {
-        if let Some(result) = self.resolve.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(result) = self.resolve.as_ref().and_then(|r| match r.try_recv(){
+            Ok(result)=>Some(result),
+            Err(TryRecvError::Disconnected)=>Some(Err("Video lookup interrupted".into())),
+            Err(TryRecvError::Empty)=>None
+        }) {
             self.resolve = None;
             self.waiting = None;
             match result {
@@ -252,6 +280,12 @@ impl Video {
             self.pixels = None;
             self.nv12 = false;
         }
+        if self.started.is_some() && start.is_some() && self.waiting.is_none()
+            && self.child.is_some() && self.output_size(theme)!=self.size {
+            if self.resize_since.get_or_insert_with(Instant::now).elapsed()>=Duration::from_millis(750){
+                self.stop();
+            }
+        }else{self.resize_since=None;}
         if self.started.is_none() && !self.source.is_empty() {
             if let Some(t) = start {
                 self.decode(t, position, theme)
@@ -289,9 +323,9 @@ impl Video {
                 self.failed("Video decoder failed. Retry or select a different track.".into())
             }
         }
-        if self
+        if start.is_some() && self
             .waiting
-            .is_some_and(|t| t.elapsed() > Duration::from_secs(30))
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(if self.fallback || self.refreshed {18} else {8}))
         {
             self.failed("Video loading timed out".into())
         }
@@ -301,6 +335,8 @@ impl Video {
                 (at - position).clamp(0.005, interval)
             });
             repaint_in(ctx, Duration::from_secs_f32(delay))
+        } else if self.resolve.is_some(){
+            repaint_in(ctx,Duration::from_millis(80))
         }
     }
 }
@@ -347,6 +383,27 @@ impl Placement {
     }
 }
 
+#[test]
+fn video_output_matches_visible_pixels(){
+    let mut v=Video::default();
+    let mut theme=theme::Theme::default();
+    theme.data=serde_json::json!({"video_panel":{"res_w":640,"res_h":360}});
+    for (display,expected) in [([384,261],[384,262]),([1920,1080],[640,360]),([640,240],[640,240])]{
+        v.display=Some(display);
+        assert_eq!(v.output_size(&theme),expected);
+    }
+}
+#[test]
+fn verification_stops_video_retries(){
+    let mut v=Video::default();
+    v.url=format!("{}testvideo01",music::VIDEO);
+    for fallback in [false,true] {
+        v.fallback=fallback;
+        v.failed("Sign in to confirm you’re not a bot. Use --cookies".into());
+        assert!(v.resolve.is_none() && !v.refreshed && v.waiting.is_none());
+        assert_eq!(v.status,streams::VERIFY);
+    }
+}
 #[test]
 fn proportional_video_placement() {
     let v=Placement{reference:vec2(1000.,600.),offset:vec2(600.,100.),size:vec2(400.,240.)};
@@ -399,7 +456,9 @@ impl Player {
             if v.url != track.url || v.height != height {
                 v.prepare_at(&track.url, height)
             }
-            v.update(ctx, &self.theme, self.start, pos);
+            if self.pending_seek.is_none() && self.seek_preview.is_none() {
+                v.update(ctx, &self.theme, self.start, pos);
+            }
             if v.source.is_empty() && v.resolve.is_none() && v.status.is_empty() {
                 if self.video_initial.is_none() { return; }
                 v.status = "Audio only".into();
@@ -478,7 +537,11 @@ impl Player {
                     let rect = ui.max_rect();
                     let px = rect.size() * c.pixels_per_point();
                     if px.x >= 120. && px.y >= 90. {
-                        v.display = Some([px.x.ceil() as usize,px.y.ceil() as usize]);
+                        let display=[px.x.ceil() as usize,px.y.ceil() as usize];
+                        if v.display!=Some(display) {
+                            v.resize_since=None;
+                            v.display=Some(display);
+                        }
                     }
                     if let Some(data) = &v.pixels {
                         gpu::paint(ui.painter(),rect,1,v.size,data.clone());

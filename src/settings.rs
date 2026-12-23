@@ -37,7 +37,7 @@ fn stable_profile(root: &Path) -> PathBuf {
         let key=entry.file_name().into_string().ok()?;
         if !valid(&key) || !entry.file_type().ok()?.is_dir() { return None; }
         let dir=entry.path();
-        let time=["preferences.dat","google.dat","lastfm.dat"].into_iter()
+        let time=["preferences.dat","sessions.dat","google.dat","lastfm.dat"].into_iter()
             .filter_map(|name| dir.join(name).metadata().ok()?.modified().ok()).max()?;
         Some((key==current,dir.join("preferences.dat").is_file(),time,key))
     }).max().map(|(_,_,_,key)|key).unwrap_or_else(||"default".into());
@@ -79,10 +79,29 @@ pub struct Settings {
     pub error: String,
 }
 impl Settings {
+    // Keep sessions independent of UI preferences and of the executable path.
+    // The presence of an empty/signed-out account is intentional.
+    fn sessions(file: &Path) -> PathBuf {
+        if file.file_name().is_some_and(|s|s=="preferences.dat") {
+            file.with_file_name("sessions.dat")
+        } else { file.with_extension("sessions.dat") }
+    }
+    fn read_profile(file:&Path)->Result<Value,String> {
+        let mut data=if file.try_exists().map_err(|e|e.to_string())? {
+            read(file)?
+        } else {json!({})};
+        if !data.is_object() {return Err("Invalid preferences".into())}
+        let sessions=Self::sessions(file);
+        if sessions.try_exists().map_err(|e|e.to_string())? {
+            let account=read(&sessions)?;
+            if !account.is_object(){return Err("Invalid saved accounts".into())}
+            data["account"]=account;
+        }
+        Ok(data)
+    }
     pub fn load(file: PathBuf) -> Self {
         let mut result = Self::default();
-        if file.exists() {
-            match read(&file) {
+            match Self::read_profile(&file) {
                 Ok(v) if v.is_object() => result.data = v,
                 _ => {
                     result.error =
@@ -91,6 +110,8 @@ impl Settings {
                     return result;
                 }
             }
+        if result.data["account"].is_object() && !Self::sessions(&file).exists() {
+            result.changed=Some(Instant::now());
         }
         result.saved_account = result.data["account"].clone();
         result.file = Some(file);
@@ -104,8 +125,9 @@ impl Settings {
         let lock = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
             .open(file.with_extension("lock")).map_err(|e| e.to_string())?;
         lock.try_lock().map_err(|e| e.to_string())?;
-        if file.try_exists().map_err(|e| e.to_string())? {
-            let disk = read(file)?;
+        let sessions=Self::sessions(file);
+        if file.try_exists().map_err(|e| e.to_string())? || sessions.exists() {
+            let disk = Self::read_profile(file)?;
             if !disk.is_object() { return Err("Invalid preferences; original file preserved.".into()); }
             if disk["account"] != self.saved_account && disk["account"] != self.data["account"] {
                 if self.data["account"] != self.saved_account {
@@ -115,11 +137,19 @@ impl Settings {
                 // so further volume/theme changes cannot revert a newer login.
                 let mut merged = self.data.clone();
                 merged["account"] = disk["account"].clone();
+                if sessions.exists() {merged.as_object_mut().unwrap().remove("account");}
                 return write(file, &merged);
             }
         }
-        write(file, &self.data)?;
+        let mut prefs=self.data.clone();
+        if self.data["account"].is_object() {
+            if self.saved_account!=self.data["account"] || !sessions.exists() {
+                write(&sessions,&self.data["account"])?;
+            }
+            prefs.as_object_mut().unwrap().remove("account");
+        }
         self.saved_account = self.data["account"].clone();
+        write(file, &prefs)?;
         Ok(())
     }
     pub fn theme(&self) -> theme::Theme {
@@ -278,7 +308,6 @@ impl Player {
         }
     }
 }
-#[cfg(windows)]
 #[test]
 fn stale_window_preserves_new_login_and_signout() {
     let path = std::env::temp_dir().join(format!("888-stale-{}.dat", std::process::id()));
@@ -291,10 +320,30 @@ fn stale_window_preserves_new_login_and_signout() {
         a.save().unwrap();
         b.data["volume"] = json!(40);
         b.save().unwrap();
-        assert_eq!(read(&path).unwrap()["account"]["active"], active);
+        assert_eq!(Settings::load(path.clone()).data["account"]["active"], active);
     }
+    fs::remove_file(Settings::sessions(&path)).unwrap();
     fs::remove_file(path.with_extension("lock")).unwrap();
     fs::remove_file(path).unwrap();
+}
+#[test]
+fn session_migration_respects_signout_after_reset() {
+    let dir=std::env::temp_dir().join(format!("888-migrate-{}",std::process::id()));
+    let path=dir.join("preferences.dat");
+    let old=json!({"auto":true,"active":0,"saved":[{"name":"Offline","oauth":{"refresh_token":"synthetic"}}]});
+    write(&path,&json!({"account":old,"volume":40})).unwrap();
+    let mut prefs=Settings::load(path.clone());
+    assert_eq!(prefs.data["account"],old);
+    prefs.save().unwrap();
+    assert!(read(&path).unwrap()["account"].is_null());
+    fs::remove_file(&path).unwrap();
+    let mut next=Settings::load(path.clone());
+    assert_eq!(next.data["account"],old);
+    next.data["account"]["active"]=Value::Null;
+    next.save().unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(Settings::load(path).data["account"]["active"].is_null());
+    fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 #[ignore = "manual benchmark, synthetic profile only"]

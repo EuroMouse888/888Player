@@ -146,6 +146,10 @@ Checking playback tools…|Comprobando herramientas de reproducción…
 Missing tools install automatically via WinGet and PyPI. Windows may request permission.|WinGet y PyPI instalarán las herramientas necesarias. Windows puede pedir permiso.
 Exit|Salir
 Playback tools|Herramientas de reproducción
+Playback tools found.|Herramientas de reproducción disponibles.
+Missing|Faltan
+Check again|Volver a comprobar
+Use your distribution package manager. Authenticated streams also require the yt-dlp Python module.|Usa el gestor de paquetes de tu distribución. Para reproducir con sesión también necesitas el módulo de Python yt-dlp.
 Retry video|Reintentar vídeo
 + New YT playlist|+ Nueva lista de YouTube
 Remember new sign-ins on this PC|Recordar nuevos inicios de sesión en este equipo
@@ -395,6 +399,36 @@ Audio only|Solo audio
 Cannot reach YouTube Music|No se puede conectar con YouTube Music
 YouTube Music session expired|La sesión de YouTube Music ha caducado
 Manage access at Google|Gestionar acceso en Google
+Manage permissions only (does not sign in)|Solo gestionar permisos (no inicia sesión)
+Google sign-in (Desktop OAuth)|Inicio de sesión de Google (OAuth de escritorio)
+Choose your Google Desktop OAuth client JSON. Approve access in your browser and return to 888Player.|Selecciona el JSON de cliente OAuth de escritorio de Google. Autoriza el acceso en el navegador y vuelve a 888Player.
+Choose Desktop OAuth JSON|Elegir JSON de OAuth de escritorio
+Sign in with Google in browser|Iniciar sesión con Google en el navegador
+Connect with Desktop OAuth|Conectar con OAuth de escritorio
+Advanced: OAuth and JSON|Avanzado: OAuth y JSON
+Linux may ask for permission to install WebKitGTK the first time.|Linux puede pedir permiso para instalar WebKitGTK la primera vez.
+YouTube Music could not confirm the browser session:|YouTube Music no pudo confirmar la sesión del navegador:
+Install WebKitGTK and Python GObject to open the sign-in window.|Instala WebKitGTK y Python GObject para abrir la ventana de inicio de sesión.
+Could not open the sign-in window. Check WebKitGTK and your graphical desktop.|No se pudo abrir la ventana de inicio de sesión. Comprueba WebKitGTK y el entorno gráfico.
+YouTube requires verification for playback. Check your account in 888Player and try again later.|YouTube pide verificación para reproducir. Comprueba tu cuenta en 888Player e inténtalo más tarde.
+YouTube did not accept the saved session. Sign in again in 888Player.|YouTube no aceptó la sesión guardada. Vuelve a iniciar sesión en 888Player.
+No playable format. Check Deno and yt-dlp-ejs.|No hay formatos reproducibles. Comprueba Deno y yt-dlp-ejs.
+yt-dlp is missing from Python.|Falta yt-dlp en Python. Usa Reparar herramientas de reproducción.
+Network error contacting YouTube.|Error de conexión con YouTube.
+Could not load the Google sign-in page.|No se pudo cargar la página de inicio de sesión de Google.
+Could not load Google sign-in. Check your connection.|No se pudo cargar el inicio de sesión de Google. Comprueba la conexión.
+Existing YouTube Music session JSON (optional)|JSON de sesión de YouTube Music existente (opcional)
+Select a Google Desktop OAuth client JSON first|Selecciona primero un JSON de cliente OAuth de escritorio de Google
+Could not renew this session. Sign in again with Google.|No se pudo renovar esta sesión. Vuelve a iniciar sesión con Google.
+Install xdg-utils to open the sign-in page|Instala xdg-utils para abrir la página de inicio de sesión
+Could not open your default browser. Check xdg-open.|No se pudo abrir el navegador predeterminado. Comprueba xdg-open.
+Sign-in interrupted. Please try again.|Se interrumpió el inicio de sesión. Inténtalo de nuevo.
+Sign-in timed out|Se agotó el tiempo de inicio de sesión
+Sign-in cancelled|Inicio de sesión cancelado
+Repair playback tools|Reparar herramientas de reproducción
+Repairs use your system package manager, pip and npm. Linux may ask for permission.|La reparación usa el gestor de paquetes, pip y npm. Linux puede pedirte permiso.
+Installing playback tools…|Instalando herramientas de reproducción…
+Install the missing system packages with your distribution's package manager.|Instala los paquetes del sistema que faltan con el gestor de paquetes de tu distribución.
 Enable YouTube API|Activar la API de YouTube
 Create OAuth client|Crear cliente OAuth
 Open playlist on YouTube|Abrir lista en YouTube

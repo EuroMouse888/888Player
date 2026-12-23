@@ -55,10 +55,10 @@ use std::{
 };
 fn cmd(s: &str) -> Command {
     #[cfg(target_os="linux")]
-    let s = match s { "curl.exe" => "curl", "python" => "python3", other => other };
+    let s = match s { "curl.exe" => "curl", "python" => "python3", "explorer.exe" => "xdg-open", other => other };
     #[cfg(windows)]
     let s = if s == "curl.exe" { "curl" } else { s };
-    let mut c = if matches!(s, "ffmpeg" | "ffprobe" | "python" | "yt-dlp" | "deno" | "curl") {
+    let mut c = if matches!(s, "ffmpeg" | "ffprobe" | "python" | "python3" | "yt-dlp" | "deno" | "curl") {
         let mut tool = Command::new(setup::resolve(s).unwrap_or_else(|| PathBuf::from(s)));
         if let Some(path) = setup::path() { tool.env("PATH", path); }
         tool
@@ -195,6 +195,7 @@ updates:updates::Updater,
     source: String,
     audio: Option<audio::Audio>,
     seek_preview: Option<f32>,
+    pending_seek: Option<(Instant,String,f32)>,
     probe: Option<Receiver<(String, f32)>>,
     start: Option<Instant>,
     offset: f32,
@@ -215,6 +216,7 @@ updates:updates::Updater,
 }
 impl Drop for Player {
     fn drop(&mut self) {
+        if !self.account.name.is_empty() { self.account.sync_session(); }
         self.persist(true);
         self.lastfm.finish_history();
         self.lastfm.save_fields();
@@ -451,6 +453,7 @@ impl Player {
         self.start = None;
         self.audio = None;
         self.seek_preview = None;
+        self.pending_seek = None;
     }
     fn loading(&self) -> bool {
         self.resolve.is_some() || self.retry_audio.is_some()
@@ -591,6 +594,25 @@ impl Player {
         self.start = None;
         self.lastfm.pause()
     }
+    fn request_seek(&mut self, at:f32) {
+        if let Some(track)=self.queue.get(self.index).filter(|t|t.url.starts_with(music::VIDEO)){
+            self.pending_seek=Some((Instant::now()+Duration::from_millis(240),track.url.clone(),at));
+        }else{
+            self.seek(at);
+        }
+    }
+    fn apply_seek(&mut self, now:Instant) {
+        if let Some((deadline,url,_))=&self.pending_seek {
+            if !self.queue.get(self.index).is_some_and(|t|&t.url==url){
+                self.pending_seek=None;
+            }else if now>=*deadline {
+                let (_,_,at)=self.pending_seek.take().unwrap();
+                self.seek(at);
+            }else if let Some(ctx)=&self.repaint {
+                ctx.request_repaint_after(*deadline-now);
+            }
+        }
+    }
     fn seek(&mut self, at: f32) {
         let run = self.start.is_some() || self.loading();
         let paused = self.manually_paused;
@@ -684,6 +706,7 @@ impl Player {
         });
     }
     fn poll(&mut self) {
+        self.apply_seek(Instant::now());
         self.ensure_autoplay();
         streams::release_idle_worker();
         if let Some(result) = self.pending_change.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -784,6 +807,9 @@ impl Player {
             for t in self.queue.iter_mut().filter(|t| t.url == path) {
                 t.len = len
             }
+        }
+        if let Some(track)=self.queue.get_mut(self.index).filter(|t|t.len<=0. && t.url.starts_with(music::VIDEO)){
+            if let Some(len)=streams::cached_duration(&track.url){track.len=len;}
         }
         self.transition();
         if let Some(ok) = self.audio.as_mut().filter(|_| !self.manually_paused).and_then(audio::Audio::finished) {
@@ -1103,8 +1129,10 @@ self.downloader.poll();
                                     .theme
                                     .action_button(
                                         ui,
-                                        if self.account.checking && self.page.is_some() {
+                                        if self.account.checking && (self.page.is_some() || self.account.startup_library.is_some()) {
                                             tr("Connecting...")
+                                        } else if cfg!(target_os="linux") && self.account.name.is_empty() {
+                                            tr("Sign in with Google")
                                         } else if self.account.name.is_empty() || self.settings.data["hide_account_name"] == true {
                                             tr("Google account")
                                         } else {
@@ -1195,7 +1223,10 @@ self.downloader.poll();
                                         &self.section,
                                     );
                                 }
-                                let display_pos = self.seek_preview.unwrap_or_else(|| self.pos());
+                                if !ui.input(|i|i.pointer.primary_down() || i.pointer.primary_released()){
+                                    self.seek_preview=None;
+                                }
+                                let display_pos = self.seek_preview.or_else(||self.pending_seek.as_ref().map(|p|p.2)).unwrap_or_else(|| self.pos());
                                 // The slider max must be the track duration only.
                                 // Including the playhead made it pin to the end.
                                 let len = track.len.max(1.);
@@ -1225,9 +1256,11 @@ self.downloader.poll();
                                         .max(30.);
                                     let r=layout::progress(ui,&mut pos,len,track.len>0. && self.resolve.is_none());
                                     if r.dragged() {
+                                        self.pending_seek=None;
                                         self.seek_preview = Some(pos)
                                     } else if r.drag_stopped() || r.clicked() {
-                                        self.seek(pos)
+                                        self.seek_preview=None;
+                                        self.request_seek(pos)
                                     }
                                     ui.add_sized(
                                         [width, h],
@@ -1408,12 +1441,7 @@ self.downloader.poll();
         let sidebar_size = self.settings.data["layout"]["sidebar"]
             .as_f64()
             .unwrap_or(190.) as f32;
-        let sidebar_panel = SidePanel::left("sidebar")
-            .resizable(false)
-            .show_separator_line(false)
-            .exact_width(sidebar_size.clamp(100., (ctx.screen_rect().width() * 0.45).max(100.)))
-            .frame(Frame::none())
-            .show(ctx, |ui| {
+        let sidebar_rect = sidebar_panel(ctx, sidebar_size, |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 self.theme
                     .layer(ui, "fondos_paneles", "lateral", ui.max_rect());
@@ -1484,11 +1512,11 @@ self.downloader.poll();
                     }
                 }
                 ui.separator();
-                if self.theme.action_button(ui, crate::tr("+ New YT playlist")).clicked() {
+                if self.theme.playlist_button(ui, crate::tr("+ New YT playlist"),ui.available_width()).clicked() {
                     self.new_video = Some(String::new())
                 }
                 let mut selected = None;
-                let focus=self.theme.action_button(ui,crate::tr("Search Playlists")).clicked();
+                let focus=self.theme.playlist_button(ui,crate::tr("Search Playlists"),ui.available_width()).clicked();
                 if focus {
                     self.playlist_filter=if self.playlist_filter.is_some(){None}else{Some(String::new())};
                 }
@@ -1546,8 +1574,12 @@ self.downloader.poll();
                 }
             });
 
+        let width=sidebar_rect.width().round() as i64;
+        if width != sidebar_size.clamp(100.,sidebar_limit(ctx)).round() as i64 {
+            self.settings.data["layout"]["sidebar"]=width.into();
+            self.settings.changed=Some(Instant::now());
+        }
         self.playlist_editor(ctx);
-        self.divider(ctx, "sidebar", sidebar_panel.response.rect, 100.);
         if let Some(video) = self.new_video.clone() {
             let mut open = true;
             desktop::dialog(
@@ -1574,7 +1606,7 @@ self.downloader.poll();
                 self.new_video = None
             }
         }
-        if let Some(at)=self.lyrics.show(ctx,current.as_ref(),self.pos()){self.seek(at);}
+        if let Some(at)=self.lyrics.show(ctx,current.as_ref(),self.pos()){self.request_seek(at);}
         CentralPanel::default()
             .frame(Frame::none().inner_margin(8.))
             .show(ctx, |ui| {
@@ -2203,6 +2235,11 @@ self.downloader.poll();
 }
 fn main() -> eframe::Result {
     #[cfg(target_os="linux")]
+    if std::env::args_os().nth(1).is_some_and(|arg|arg=="--version") {
+        println!("888Player {}",env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    #[cfg(target_os="linux")]
     linux::prepare_data_dir().expect("Cannot secure 888Player data directory");
     // Run the Google sign-in as a separate process of this same exe. This keeps
     // its event loop on its own main thread and isolates any crash from the
@@ -2219,7 +2256,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         if args.len() >= 3 && args[1] == "--login-helper" {
-            if let Ok(v) = weblogin::login_window() {
+            if let Ok(v) = weblogin::login_window(args.get(3).map(String::as_str),args.get(4).is_some_and(|s|s=="restore")) {
                 if let Ok(data) = google::protect(&v.to_string().into_bytes(), true) {
                     let _ = std::fs::write(&args[2], data);
                 }
@@ -2556,22 +2593,15 @@ impl Player {
         });
     }
     fn divider(&mut self, ctx: &Context, key: &'static str, rect: Rect, min: f32) {
-        let side = key == "sidebar";
         let bottom = key == "player";
-        let center = if side {
-            rect.right_center()
-        } else if bottom {
+        let center = if bottom {
             rect.center_top()
         } else {
             rect.center_bottom()
         };
         let hit = Rect::from_center_size(
             center,
-            if side {
-                vec2(10., rect.height())
-            } else {
-                vec2(rect.width(), 10.)
-            },
+            vec2(rect.width(), 10.),
         );
         let id = Id::new(("divider", key));
         let (pos, press, down) = ctx.input(|i| {
@@ -2591,26 +2621,16 @@ impl Player {
         }
         ctx.data_mut(|d| d.insert_temp(id, active));
         if hover || active {
-            ctx.set_cursor_icon(if side {
-                CursorIcon::ResizeHorizontal
-            } else {
-                CursorIcon::ResizeVertical
-            });
+            ctx.set_cursor_icon(CursorIcon::ResizeVertical);
         }
         if active {
             if let Some(p) = pos {
-                let value = if side {
-                    p.x - rect.left()
-                } else if bottom {
+                let value = if bottom {
                     rect.bottom() - p.y
                 } else {
                     p.y - rect.top()
                 };
-                let max = if side {
-                    ctx.screen_rect().width()
-                } else {
-                    ctx.screen_rect().height()
-                };
+                let max = ctx.screen_rect().height();
                 let n = value.clamp(min, (max * 0.45).max(min)).round() as i64;
                 if self.settings.data["layout"][key] != n {
                     self.settings.data["layout"][key] = n.into();
@@ -2619,7 +2639,7 @@ impl Player {
                 }
             }
         }
-        let bar = Rect::from_center_size(center, if side { vec2(4., 44.) } else { vec2(44., 4.) });
+        let bar = Rect::from_center_size(center, vec2(44., 4.));
         ctx.layer_painter(LayerId::new(Order::Foreground, id))
             .rect_filled(
                 bar,
@@ -2634,12 +2654,91 @@ impl Player {
     }
 }
 
+fn sidebar_limit(ctx:&Context)->f32 {
+    (ctx.screen_rect().width()*0.45).max(100.)
+}
+
+fn sidebar_panel(ctx:&Context, initial:f32, draw:impl FnOnce(&mut Ui))->Rect {
+    let panel=SidePanel::left("sidebar")
+        .resizable(true)
+        .width_range(100.0..=sidebar_limit(ctx))
+        .default_width(initial.clamp(100.,sidebar_limit(ctx)))
+        .show_separator_line(true)
+        .frame(Frame::none())
+        .show(ctx,|ui|{
+            // The panel owns its width. Long labels and the playlist scroll
+            // area must not expand it or take the pointer from the divider.
+            let rect=ui.max_rect();
+            ui.set_min_size(rect.size());
+            let mut inside=rect;
+            inside.max.x-=6.;
+            let mut content=ui.new_child(UiBuilder::new().max_rect(inside));
+            content.set_clip_rect(inside);
+            draw(&mut content);
+            ui.painter().rect_filled(Rect::from_center_size(rect.right_center()-vec2(2.,0.),
+                vec2(4.,44.)),2.,ui.visuals().widgets.active.fg_stroke.color);
+        });
+    panel.response.rect
+}
+
+#[test]
+fn rapid_online_seeks_apply_only_last_target(){
+    let mut p=Player::default();
+    p.queue.push(Track{url:format!("{}seekexample",music::VIDEO),..Default::default()});
+    p.manually_paused=true;
+    for at in [20.,45.,12.,94.] {
+        p.request_seek(at);
+        p.apply_seek(Instant::now());
+        assert_eq!(p.offset,0.);
+    }
+    p.apply_seek(Instant::now()+Duration::from_secs(1));
+    assert_eq!(p.offset,94.);
+    assert!(p.manually_paused && p.pending_seek.is_none());
+    p.request_seek(42.);
+    p.queue[0].url.push('x');
+    p.apply_seek(Instant::now()+Duration::from_secs(1));
+    assert_eq!(p.offset,94.);
+}
+#[test]
+fn sidebar_drag_with_scrolling_playlists() {
+    let ctx=Context::default();
+    let mut p=Player::default();
+    let mut frame=|events| {
+        let mut width=0.;
+        let _=ctx.run(RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(1200.,760.))),
+            events,..Default::default()},|ctx|{
+            width=sidebar_panel(ctx,190.,|ui|{
+                p.theme.menu_button(ui,"inicio","Inicio",true);
+                p.theme.menu_button(ui,"buscar","Buscar",false);
+                ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+                    for _ in 0..50 {
+                        p.theme.playlist_button(ui,"A very long playlist name that exceeds the width of the panel",ui.available_width());
+                    }
+                });
+            }).width();
+            CentralPanel::default().show(ctx,|ui|{ui.label("Library");});
+        });
+        width
+    };
+    let mut width=frame(vec![]);
+    for (x,y) in [(365.,320.),(125.,35.),(310.,550.)] {
+        let start=pos2(width-2.,y);
+        let end=pos2(x,y);
+        let button=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+        frame(vec![Event::PointerMoved(start)]);
+        frame(vec![button(start,true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![button(end,false)]);
+        width=frame(vec![]);
+        assert!((width-x).abs()<1.,"requested {x}, got {width}");
+    }
+}
+
 #[test]
 fn dragging_panel_edges_changes_layout() {
     for (name, point, delta, expected) in [
         ("search", pos2(300., 200.), vec2(0., 35.), 235),
         ("player", pos2(300., 0.), vec2(0., 40.), 160),
-        ("sidebar", pos2(600., 100.), vec2(-310., 0.), 290),
     ] {
         let mut p = Player::default();
         let ctx = Context::default();

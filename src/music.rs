@@ -5,8 +5,42 @@ type Result<T> = std::result::Result<T, String>;
 const ORIGIN: &str = "https://music.youtube.com";
 pub const VIDEO: &str = "https://www.youtube.com/watch?v=";
 static CURRENT: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+static ROTATED: std::sync::Mutex<Option<(Value,Value)>> = std::sync::Mutex::new(None);
 pub fn use_session(session: Option<Value>) {
-    *CURRENT.lock().unwrap() = session
+    let mut current=CURRENT.lock().unwrap();
+    *current=session;
+    streams::clear_account_cache();
+    *ROTATED.lock().unwrap()=None;
+}
+pub fn signed_in_playback()->bool{
+    CURRENT.lock().unwrap().as_ref().and_then(|v|v["cookie"].as_str())
+        .is_some_and(|s|!s.is_empty() && !s.contains(['\n','\r','\0']))
+}
+pub fn take_rotation() -> Option<(Value,Value)> {
+    ROTATED.lock().unwrap().take()
+}
+// Only retain authentication updates from successful HTTPS Music responses.
+// Never write headers to a log or a temporary cookie jar.
+fn rotated(source: &Value, response: &str) -> Value {
+    let mut next=source.clone();
+    let mut parts:Vec<String>=source["cookie"].as_str().unwrap_or_default()
+        .split(';').map(|s|s.trim().to_owned()).collect();
+    for line in response.lines() {
+        let Some((key,header))=line.split_once(':') else {continue};
+        if !key.eq_ignore_ascii_case("set-cookie") {continue}
+        let mut fields=header.trim().split(';');
+        let Some((name,value))=fields.next().and_then(|s|s.split_once('=')) else {continue};
+        if !matches!(name,"__Secure-1PSIDTS"|"__Secure-3PSIDTS"|"__Secure-1PSIDCC"|
+            "__Secure-3PSIDCC"|"SIDCC"|"__Secure-1PSID"|"__Secure-3PSID"|"SID"|
+            "HSID"|"SSID"|"APISID"|"SAPISID"|"__Secure-1PAPISID"|"__Secure-3PAPISID")
+            || value.is_empty() || value.eq_ignore_ascii_case("deleted")
+            || value.bytes().any(|b|b.is_ascii_control())
+            || fields.any(|f|f.trim().eq_ignore_ascii_case("max-age=0")) {continue}
+        parts.retain(|p|p.split_once('=').is_none_or(|(k,_)|k!=name));
+        parts.push(format!("{name}={value}"));
+    }
+    next["cookie"]=parts.join("; ").into();
+    next
 }
 pub fn playback_cookie() -> Option<String> {
     let current = CURRENT.lock().ok()?;
@@ -70,13 +104,29 @@ fn headers(h: &Value) -> Result<String> {
     Ok(format!("Cookie: {cookie}\nAuthorization: SAPISIDHASH {now}_{hash}\nX-Goog-AuthUser: {user}\nUser-Agent: {agent}\n"))
 }
 fn post(endpoint: &str, body: Value, required: bool) -> Result<Value> {
-    let auth = CURRENT.lock().unwrap().as_ref().map(headers).transpose()?;
+    let mut auth = CURRENT.lock().unwrap().clone();
     if required && auth.is_none() {
         return Err("Connect a Google account first".into());
     }
-    post_as(endpoint, body, required, auth.unwrap_or_default())
+    let before=auth.clone();
+    let result=post_as(endpoint, body, required, auth.as_mut())?;
+    if let (Some(old),Some(new))=(before,auth) {
+        if new!=old {
+            let mut current=CURRENT.lock().unwrap();
+            if current.as_ref()==Some(&old) {
+                *current=Some(new.clone());
+                let mut pending=ROTATED.lock().unwrap();
+                let original=pending.take().map_or(old,|(first,_)|first);
+                *pending=Some((original,new));
+            }
+        }
+    }
+    Ok(result)
 }
-fn post_as(endpoint: &str, mut body: Value, required: bool, auth: String) -> Result<Value> {
+fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut Value>) -> Result<Value> {
+    let auth=session.as_deref().map(headers).transpose()?.unwrap_or_default();
+    #[cfg(windows)]
+    let version = {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetSystemTime(time: *mut [u16; 8]);
@@ -84,13 +134,28 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, auth: String) -> Res
     let mut dt = [0u16; 8];
     // SYSTEMTIME consists of eight WORD fields.
     unsafe { GetSystemTime(&mut dt) }
-    let version = format!("1.{:04}{:02}{:02}.01.00", dt[0], dt[1], dt[3]);
+    format!("1.{:04}{:02}{:02}.01.00", dt[0], dt[1], dt[3])
+    };
+    #[cfg(target_os="linux")]
+    let version = {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|_| "Invalid system clock")?.as_secs() as libc::time_t;
+        let mut dt = std::mem::MaybeUninit::uninit();
+        // gmtime_r initializes the caller-owned tm on success.
+        let dt = unsafe {
+            if libc::gmtime_r(&now,dt.as_mut_ptr()).is_null() { return Err("Invalid system clock".into()); }
+            dt.assume_init()
+        };
+        format!("1.{:04}{:02}{:02}.01.00",dt.tm_year+1900,dt.tm_mon+1,dt.tm_mday)
+    };
     body["context"] =
         json!({"client":{"clientName":"WEB_REMIX","clientVersion":version,"hl":"en"},"user":{}});
     let mut child = cmd("curl.exe")
         .args([
             "-q",
             "-sS",
+            "--include",
+            "--suppress-connect-headers",
             "--max-time",
             "20",
             "--header",
@@ -112,13 +177,21 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, auth: String) -> Res
     if sent.is_err() || !output.status.success() {
         return Err("Cannot reach YouTube Music".into());
     }
-    let v: Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| "Invalid YouTube Music response")?;
+    let mut raw=std::str::from_utf8(&output.stdout).map_err(|_| "Invalid YouTube Music response")?;
+    let (response,json)=loop {
+        let (head,rest)=raw.split_once("\r\n\r\n").ok_or("Invalid YouTube Music headers")?;
+        if rest.starts_with("HTTP/") {raw=rest;} else {break (head,rest)}
+    };
+    let v: Value=serde_json::from_str(json).map_err(|_| "Invalid YouTube Music response")?;
     if let Some(e) = v["error"]["message"].as_str() {
         return Err(e.chars().take(180).collect());
     }
-    if required && v["responseContext"]["mainAppWebResponseContext"]["loggedOut"] == true {
+    let logged_out=&v["responseContext"]["mainAppWebResponseContext"]["loggedOut"];
+    if required && *logged_out == true {
         return Err("YouTube Music session expired".into());
+    }
+    if let Some(source)=session.filter(|_| *logged_out==false && response.split_whitespace().nth(1)==Some("200")) {
+        *source=rotated(source,response);
     }
     Ok(v)
 }
@@ -746,16 +819,39 @@ mod tests {
         assert_eq!(p.lyrics, "one two");
     }
 }
-pub fn account(session: &Value) -> Result<String> {
-    let v = post_as("account/account_menu", json!({}), true, headers(session)?)?;
-    let h=v.pointer("/actions/0/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer").ok_or("Session expired. Reconnect your Google account.")?;
+pub fn account(session: &mut Value, saved_name: Option<&str>) -> Result<String> {
+    let v = post_as("account/account_menu", json!({}), true, Some(session))?;
+    account_name(&v,saved_name)
+}
+fn account_name(v:&Value,saved_name:Option<&str>)->Result<String>{
+    let h=v["actions"].as_array().into_iter().flatten().find_map(|action|
+        action.pointer("/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer"))
+        .unwrap_or(&Value::Null);
     let name = text(&h["accountName"]);
     if name.is_empty() {
+        if v["responseContext"]["mainAppWebResponseContext"]["loggedOut"]==false {
+            if let Some(saved)=saved_name.filter(|s|!s.is_empty()) {return Ok(saved.to_owned())}
+        }
         return Err("No active YouTube Music account".into());
     }
     Ok(name)
 }
 
+#[test]
+fn session_refresh_preserves_identity_and_ignores_unrelated_headers() {
+    let s=json!({"cookie":"SID=old; __Secure-3PSIDTS=first; PREF=abc","x-goog-authuser":"2"});
+    let updated=rotated(&s,"HTTP/2 200\r\nset-cookie: __Secure-3PSIDTS=next==; Secure; HttpOnly\r\nSet-Cookie: SID=deleted; Max-Age=0\r\nSet-Cookie: OTHER=other\r\n");
+    assert_eq!(updated["cookie"],"SID=old; PREF=abc; __Secure-3PSIDTS=next==");
+    assert_eq!(updated["x-goog-authuser"],"2");
+}
+#[test]
+fn account_menu_changes_are_not_session_expiry() {
+    let mut v=json!({"responseContext":{"mainAppWebResponseContext":{"loggedOut":false}}});
+    assert_eq!(account_name(&v,Some("Saved")).unwrap(),"Saved");
+    v["responseContext"]["mainAppWebResponseContext"]["loggedOut"]=true.into();
+    assert!(account_name(&v,Some("Saved")).is_err());
+    assert!(account_name(&Value::Null,Some("Saved")).is_err());
+}
 #[test]
 fn unlisted_playlist_row() {
     let mut p = Page::default();

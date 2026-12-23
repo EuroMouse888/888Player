@@ -56,7 +56,7 @@ pub fn protect(input: &[u8], encrypt: bool) -> R<Vec<u8>> {
         Ok(bytes)
     }
 }
-fn random() -> String {
+pub(super) fn random() -> String {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0; 32];
     SystemRandom::new().fill(&mut bytes).unwrap();
@@ -189,13 +189,46 @@ impl Session {
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ]);
-        launch(
-            &ctx,
-            browser,
-            format!("https://accounts.google.com/o/oauth2/v2/auth?{params}"),
+        let url=format!("https://accounts.google.com/o/oauth2/v2/auth?{params}");
+        #[cfg(target_os="linux")]
+        let opened={
+            let _=(&ctx,browser);
+            let mut child=Command::new("xdg-open").arg(&url)
+                .stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+                .map_err(|_|"Install xdg-utils to open the sign-in page")?;
+            let (tx,rx)=channel();
+            std::thread::spawn(move || {let _=tx.send(child.wait().is_ok_and(|s|s.success()));});
+            Some(rx)
+        };
+        #[cfg(windows)]
+        let opened={launch(&ctx,browser,url)?;None};
+        let code=Self::wait_for_browser(listener,&state,cancel,opened)?;
+        let tokens = send(
+            TOKEN,
+            "",
+            Some(form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", client),
+                ("client_secret", secret),
+                ("redirect_uri", &redirect),
+                ("code_verifier", &verifier),
+            ])),
         )?;
+        let refresh = tokens["refresh_token"]
+            .as_str()
+            .ok_or("Google did not provide offline access")?;
+        let session =
+            Self::new(json!({"client_id":client,"client_secret":secret,"refresh_token":refresh}));
+        session.cache(&tokens)?;
+        Ok(session)
+    }
+    fn wait_for_browser(listener:TcpListener,state:&str,cancel:Receiver<()>,opened:Option<Receiver<bool>>)->R<String>{
         let start = Instant::now();
-        let code = loop {
+        loop {
+            if opened.as_ref().is_some_and(|rx|matches!(rx.try_recv(),Ok(false))) {
+                return Err("Could not open your default browser. Check xdg-open.".into());
+            }
             if !matches!(cancel.try_recv(), Err(TryRecvError::Empty)) {
                 return Err("Sign-in cancelled".into());
             }
@@ -217,31 +250,12 @@ impl Session {
                     }
                 }
                 if let Some(result) = callback(&String::from_utf8_lossy(&bytes[..len]), &state) {
-                    let _=stream.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to 888Player to check sign-in. You can close this tab.");
-                    break result?;
+                    let _=stream.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n888Player received the Google response. Return to the app to check sign-in.\n888Player ha recibido la respuesta de Google. Vuelve a la aplicacion para comprobar el resultado.");
+                    return result;
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
-        };
-        let tokens = send(
-            TOKEN,
-            "",
-            Some(form(&[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("client_id", client),
-                ("client_secret", secret),
-                ("redirect_uri", &redirect),
-                ("code_verifier", &verifier),
-            ])),
-        )?;
-        let refresh = tokens["refresh_token"]
-            .as_str()
-            .ok_or("Google did not provide offline access")?;
-        let session =
-            Self::new(json!({"client_id":client,"client_secret":secret,"refresh_token":refresh}));
-        session.cache(&tokens)?;
-        Ok(session)
+        }
     }
     fn cache(&self, tokens: &Value) -> R<String> {
         let token = tokens["access_token"]
@@ -481,6 +495,24 @@ fn duration(v: &Value) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_callback_returns_to_player() {
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr=listener.local_addr().unwrap();
+        let (stop,cancel)=channel();
+        let client=std::thread::spawn(move||{
+            let mut socket=std::net::TcpStream::connect(addr).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            socket.write_all(b"GET /?code=example&state=expected HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut response=String::new();
+            socket.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"));
+            drop(stop);
+        });
+        assert_eq!(Session::wait_for_browser(listener,"expected",cancel,None).unwrap(),"example");
+        client.join().unwrap();
+    }
     #[test]
     fn state_and_code() {
         assert!(callback("GET /?code=wrong&state=bad HTTP/1.1", "ok").is_none());

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 #[derive(Clone, Default)]
 struct Streams {
+    duration: Option<f32>,
     audio: String,
     segmented: Option<String>,
     combined: Option<String>,
@@ -46,10 +47,11 @@ impl Drop for Extractor {
     }
 }
 impl Extractor {
-    fn start() -> Option<Self> {
+    fn start(signed:bool) -> Option<Self> {
         use std::{io::{BufRead, BufReader}, process::Stdio};
+        let script=if signed { include_str!("../tools/session_stream.py") }else{ include_str!("../tools/stream_worker.py") };
         let mut child = cmd("python")
-            .args(["-I", "-u", "-c", include_str!("../tools/stream_worker.py")])
+            .args(["-I", "-u", "-c", script,"--worker"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().ok()?;
         let output = child.stdout.take()?;
@@ -71,11 +73,27 @@ impl Extractor {
 }
 static WORKER: Mutex<Option<Extractor>> = Mutex::new(None);
 static OVERFLOW: Mutex<Option<Extractor>> = Mutex::new(None);
+// The pool belongs to one login. A checked-out process can only return
+// to its original pool, even when accounts change during a request.
+type SignedPool=Arc<Mutex<Vec<Extractor>>>;
+static SIGNED: LazyLock<Mutex<SignedPool>>=LazyLock::new(Default::default);
 pub(super) fn warm_extractor() {
+    if music::signed_in_playback(){
+        let pool=SIGNED.lock().unwrap().clone();
+        if pool.lock().unwrap().is_empty(){
+            std::thread::spawn(move||{
+                if let Some(worker)=Extractor::start(true){
+                    let mut idle=pool.lock().unwrap();
+                    if idle.is_empty(){idle.push(worker);}
+                }
+            });
+        }
+        return;
+    }
     if WORKER.try_lock().is_ok_and(|slot| slot.is_none()) {
         std::thread::spawn(|| {
             if let Ok(mut slot) = WORKER.try_lock() {
-                if slot.is_none() { *slot = Extractor::start(); }
+                if slot.is_none() { *slot = Extractor::start(false); }
             }
         });
     }
@@ -86,12 +104,20 @@ fn quick_formats(link: &str) -> Option<Value> {
         return None;
     }
     let mut slot = WORKER.try_lock().or_else(|_| OVERFLOW.try_lock()).ok()?;
-    if slot.is_none() { *slot = Some(Extractor::start()?); }
+    if slot.is_none() { *slot = Some(Extractor::start(false)?); }
     let result = slot.as_mut()?.request(id);
     if result.is_none() { *slot = None; }
     result
 }
 pub fn release_idle_worker() {
+    if let Ok(pool)=SIGNED.try_lock(){
+        if let Ok(mut idle)=pool.try_lock(){
+            if idle.first().is_some_and(|w|w.last.elapsed()>Duration::from_secs(120)){
+                let old=idle.remove(0);
+                std::thread::spawn(move||drop(old));
+            }
+        }
+    }
     for (worker, seconds) in [(&WORKER, 120), (&OVERFLOW, 15)] {
         let Ok(mut slot) = worker.try_lock() else { continue };
         if !slot.as_ref().is_some_and(|w| w.last.elapsed() >= Duration::from_secs(seconds)) { continue; }
@@ -102,6 +128,7 @@ pub fn release_idle_worker() {
 }
 fn parse_formats(doc: &Value) -> Result<Streams, String> {
     let mut list = Streams::default();
+    list.duration=doc["duration"].as_f64().map(|n|n as f32).filter(|n|n.is_finite() && *n>0.);
     let direct = |s: &str| s.starts_with("https://") || s.starts_with("http://");
     list.audio = doc["url"]
         .as_str()
@@ -155,6 +182,21 @@ fn select(list: &Streams, height: u32) -> Option<String> {
         })
         .map(|(_, _, url, _)| url.clone())
 }
+pub(super) fn cached_duration(link:&str)->Option<f32>{
+    let cache=CACHE.try_lock().ok()?;
+    cache.get(link)?.1.get()?.as_ref().ok()?.duration
+}
+#[test]
+fn playback_recovers_missing_duration(){
+    let url=format!("{}testLength1",music::VIDEO);
+    let formats=parse_formats(&serde_json::json!({"url":"https://example.org/a","duration":180.5})).unwrap();
+    CACHE.lock().unwrap().insert(url.clone(),(Instant::now(),Arc::new(OnceLock::from(Ok(formats)))));
+    let mut p=Player::default();
+    p.queue.push(Track{url:url.clone(),..Default::default()});
+    p.poll();
+    assert_eq!(p.queue[0].len,180.5);
+    forget(&url);
+}
 pub(super) fn source_fps(link: &str, source: &str) -> Option<f32> {
     let cache = CACHE.lock().ok()?;
     let formats = cache.get(link)?.1.get()?.as_ref().ok()?;
@@ -162,6 +204,27 @@ pub(super) fn source_fps(link: &str, source: &str) -> Option<f32> {
 }
 pub fn forget(link: &str) {
     CACHE.lock().unwrap().remove(link);
+}
+pub(super) fn clear_account_cache(){
+    CACHE.lock().unwrap().clear();
+    let old=std::mem::take(&mut *SIGNED.lock().unwrap());
+    std::thread::spawn(move||drop(old));
+}
+#[test]
+#[ignore = "Run alone: changes the process-wide session using synthetic data"]
+fn signed_playback_uses_account_and_clears_old_sources(){
+    let url=format!("{}invalid",music::VIDEO);
+    let slot=OnceLock::from(Ok(Streams{audio:"old".into(),..Default::default()}));
+    CACHE.lock().unwrap().insert(url.clone(),(Instant::now(),Arc::new(slot)));
+    music::use_session(Some(serde_json::json!({"cookie":"synthetic=test"})));
+    assert!(music::signed_in_playback());
+    assert!(ready_audio(&url).is_none());
+    // Invalid IDs fail locally before a helper or network request can start.
+    for height in [0,360] {
+        assert_eq!(lookup(&url,height).err().as_deref(),Some("YouTube session: Invalid video ID"));
+    }
+    music::use_session(None);
+    assert!(!music::signed_in_playback());
 }
 pub(super) fn cached_or_pending(link: &str) -> bool {
     CACHE.try_lock().map_or(true, |cache| {
@@ -178,32 +241,40 @@ pub(super) fn ready_audio(link: &str) -> Option<String> {
     Some(entry.get()?.as_ref().ok()?.audio.clone())
 }
 fn authenticated(link: &str) -> Result<String, String> {
-    use std::{io::Write, process::Stdio};
+    use std::io::Write;
     let id = link.strip_prefix(music::VIDEO).unwrap_or_default();
     if id.len() != 11 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
         return Err("Invalid video ID".into());
     }
+    let pool=SIGNED.lock().unwrap().clone();
     let cookie = music::playback_cookie().ok_or("Sign in to YouTube Music in 888Player with an age-verified account.")?;
-    // Populate the extractor's domain-scoped jar in memory. Never log the session.
-    let mut child = cmd("python")
-        .args(["-I", "-c", include_str!("../tools/session_stream.py"), link])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().map_err(|_| "Python with yt-dlp is required for signed-in playback")?;
-    let sent = child.stdin.take().unwrap().write_all(cookie.as_bytes());
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if sent.is_err() { return Err("Cannot pass session to yt-dlp".into()); }
-    if !output.status.success() {
-        return Err(match output.status.code() {
+    if !Arc::ptr_eq(&pool,&SIGNED.lock().unwrap()){return Err("Account changed".into())}
+    let idle=pool.lock().unwrap().pop();
+    trace(if idle.is_some(){"signed_warm"}else{"signed_cold"});
+    let mut worker=idle.or_else(||Extractor::start(true)).ok_or("Python with yt-dlp is required for signed-in playback")?;
+    let request=serde_json::to_string(&(link,cookie)).map_err(|_|"Invalid session")?;
+    writeln!(worker.child.stdin.as_mut().unwrap(),"{request}").map_err(|_|"Cannot pass session to yt-dlp")?;
+    drop(request);
+    match worker.replies.recv_timeout(Duration::from_secs(22)){
+        Ok(line)=>{
+            if !Arc::ptr_eq(&pool,&SIGNED.lock().unwrap()){return Err("Account changed".into())}
+            worker.last=Instant::now();
+            let mut idle=pool.lock().unwrap();
+            if idle.len()<2{idle.push(worker);}
+            Ok(line)
+        }
+        Err(RecvTimeoutError::Timeout)=>Err("Network error contacting YouTube.".into()),
+        Err(RecvTimeoutError::Disconnected)=>Err(match worker.child.wait().ok().and_then(|s|s.code()) {
             Some(2) => "YouTube requires age verification. Check the account signed in to 888Player.",
             Some(3) => "No playable format. Check Deno and yt-dlp-ejs.",
             Some(4) => "Network error contacting YouTube.",
             Some(5) => "YouTube did not accept the saved session. Sign in again in 888Player.",
             Some(6) => "yt-dlp is missing from Python.",
             Some(7) => "YouTube returned HTTP 403.",
+            Some(8) => VERIFY,
             _ => "yt-dlp could not extract this video.",
-        }.into());
+        }.into())
     }
-    String::from_utf8(output.stdout).map_err(|_| "Invalid stream metadata".into())
 }
 pub fn lookup(link: &str, height: u32) -> Result<String, String> {
     lookup_with(link, height, true)
@@ -238,13 +309,30 @@ fn lookup_with(link: &str, height: u32, reuse_worker: bool) -> Result<String, St
         },
     }
 }
+pub(super) const VERIFY:&str="YouTube requires verification for playback. Check your account in 888Player and try again later.";
+pub(super) fn verification_required(msg:&str)->bool{
+    msg==VERIFY || msg.to_ascii_lowercase().contains("not a bot")
+}
+fn account_formats(link:&str)->Result<Streams,String>{
+    let text=authenticated(link).map_err(|why|{
+        if verification_required(&why){VERIFY.to_owned()}
+        else{format!("YouTube session: {}",tr(&why))}
+    })?;
+    let doc=serde_json::from_str(&text).map_err(|_|"Invalid stream metadata".to_string())?;
+    parse_formats(&doc)
+}
+pub(super) fn account_video(link:&str,height:u32)->Result<String,String>{
+    let formats=account_formats(link)?;
+    formats.combined.clone().or_else(||select(&formats,height)).ok_or("No video stream found".into())
+}
 fn resolve_formats(link: &str, reuse_worker: bool) -> Result<Streams,String> {
+        // Request both audio and video in the active account context from the start.
+        if music::signed_in_playback(){return account_formats(link);}
         if let Some(doc) = reuse_worker.then(|| quick_formats(link)).flatten() {
+            if doc["verification"]==true {return Err(VERIFY.into())}
             if let Ok(list) = parse_formats(&doc) { return Ok(list); }
             if doc["age"] == true {
-                let text = authenticated(link).map_err(|why| format!("YouTube session: {why}"))?;
-                let doc = serde_json::from_str(&text).map_err(|_| "Invalid stream metadata".to_string())?;
-                return parse_formats(&doc);
+                return account_formats(link);
             }
         }
         let args = &[
@@ -260,7 +348,7 @@ fn resolve_formats(link: &str, reuse_worker: bool) -> Result<Streams,String> {
             ];
         let text = match extract(args, link) {
             Err(e) if e.to_lowercase().contains("confirm your age") => {
-                authenticated(link).map_err(|why| format!("YouTube session: {why}"))?
+                return account_formats(link);
             }
             other => other?,
         };
@@ -312,7 +400,7 @@ impl PendingAudio {
             // A speculative preload can hold the OnceLock. Do not discard
             // its eventual answer when starting a second independent lookup.
             if !self.rescue_started && self.since.elapsed() >= Duration::from_secs(7)
-                && url.starts_with(music::VIDEO) {
+                && url.starts_with(music::VIDEO) && !music::signed_in_playback() {
                 self.rescue_started = true;
                 let slot = CACHE.lock().ok()?.get(url)?.1.clone();
                 let clock = self.clock.clone()?;
@@ -473,6 +561,13 @@ impl Player {
     }
     pub fn recover(&mut self, error: String) {
         if self.manually_paused { return; }
+        if verification_required(&error){
+            self.retry_audio=None;
+            self.awaiting_first_audio=false;
+            self.status=tr(VERIFY).into();
+            self.playback_error=self.status.clone();
+            return;
+        }
         trace("recover");
         let Some(t) = self.queue.get(self.index) else {
             self.status = error;
@@ -483,7 +578,7 @@ impl Player {
             self.fallback(error);
             return;
         }
-        if t.url.starts_with(music::VIDEO) && self.recovery.direct_retry && !self.recovery.tried_reader
+        if t.url.starts_with(music::VIDEO) && !music::signed_in_playback() && self.recovery.direct_retry && !self.recovery.tried_reader
             && (self.offset < 5. || self.recovery.attempts > 0) {
             self.recovery.tried_reader = true;
             self.source = t.url.clone();

@@ -9,7 +9,39 @@ permissions:
   contents: write
 
 jobs:
+  linux:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify Linux x64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth
+          xvfb-run -a /usr/bin/python3 -I tools/linux_signin.py --smoke
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=source --remap-path-prefix=$HOME=build -C strip=symbols"
+          cargo test --release --locked -- account:: music:: language:: --test-threads=1
+          cargo build --release --locked
+          target/release/888Player --version
+          python3 tools/package_linux.py target/release/888Player "${GITHUB_REF_NAME#v}"
+          dpkg-deb --info dist/*.deb
+          mkdir -p unpacked/var/lib/dpkg
+          touch unpacked/var/lib/dpkg/status
+          sudo dpkg --root="$PWD/unpacked" --unpack dist/*.deb
+          test -s unpacked/usr/share/doc/player888/copyright
+          unpacked/usr/bin/888Player --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: dist/888Player-*-linux-x64.deb
+          if-no-files-found: error
   windows:
+    needs: linux
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     steps:
@@ -59,6 +91,9 @@ jobs:
           Copy-Item LICENSE portable/
           Copy-Item docs/INSTALL.md portable/README.md
           Compress-Archive -LiteralPath portable/888Player.exe,portable/LICENSE,portable/README.md -DestinationPath "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x64
       - name: Publish GitHub release
         shell: pwsh
         env:
@@ -68,4 +103,5 @@ jobs:
           $options = if (Test-Path $notes) { '--notes-file', $notes } else { '--generate-notes' }
           gh release create "$env:GITHUB_REF_NAME" --verify-tag `
             "portable/888Player.exe" "888Player-$env:GITHUB_REF_NAME-windows-x64.zip" `
+            "888Player-$env:GITHUB_REF_NAME-linux-x64.deb" `
             --title "888Player $env:GITHUB_REF_NAME" @options

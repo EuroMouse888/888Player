@@ -18,6 +18,8 @@ On startup, 888Player checks the required tools and automatically installs missi
 
 ## Updates and local data
 
+Saved accounts migrate automatically into `%LOCALAPPDATA%\888Player\profiles\<profile>\sessions.dat`, encrypted for your Windows user. Leave **Remember new sign-ins on this PC** and **Reconnect last account on startup** enabled. New remembered WebView2 sign-ins also retain an isolated local browser profile for renewal. Older private-window sessions may require one new sign-in. **Sign out** stops automatic login; **Forget** removes the saved entry and its associated browser profile.
+
 Go to **Customize → Updates** to check manually or turn automatic installation off. New installations check shortly after launch and every six hours. Leave the repository set to `EuroMouse888/888Player`.
 
 Settings, account data and caches live under `%LOCALAPPDATA%\888Player`. Keep that folder private. Downloads go to the location selected in **Customize → General**.

@@ -1,8 +1,8 @@
 [package]
 name="player888"
-version="1.0.8"
+version="1.0.9"
 edition="2021"
-description="888Player - a YouTube Music desktop player for Windows"
+description="888Player - a YouTube Music desktop player for Windows and Linux"
 license="GPL-3.0-only"
 repository="https://github.com/EuroMouse888/888Player"
 
@@ -63,6 +63,7 @@ version="0.62.2"
 features=["Media","Foundation","Win32_System_WinRT","Win32_Foundation"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc="0.2"
 eframe={version="=0.29.1",default-features=false,features=["glow","default_fonts","x11","wayland"]}
 
 [target.'cfg(windows)'.dependencies]

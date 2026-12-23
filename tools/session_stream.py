@@ -2,6 +2,8 @@
 import json
 import sys
 from http.cookiejar import Cookie
+if sys.platform == "linux":
+    sys.path.insert(0, "/usr/lib/player888/python")
 
 try:
     import yt_dlp
@@ -18,20 +20,37 @@ def apply_session(jar, header):
                                   None, None, {}))
 
 
+def extract(client, link, header):
+    client.cookiejar.clear()
+    apply_session(client.cookiejar, header)
+    try:
+        info = client.extract_info(link, download=False)
+        formats = [{k: f.get(k) for k in ("url", "height", "fps", "vcodec", "acodec", "has_drm", "protocol")}
+                   for f in info.get("formats", [])]
+        return {"url": info.get("url"), "duration": info.get("duration"), "formats": formats}
+    finally:
+        client.cookiejar.clear()
+
+
 def main():
     options = dict(quiet=True, no_warnings=True, noplaylist=True,
                    format="bestaudio/best", socket_timeout=12, retries=1,
-                   extractor_retries=1, remote_components={"ejs:github"})
+                   extractor_retries=1, remote_components={"ejs:github"},
+                   extractor_args={"youtube": {"skip": ["translated_subs"]}})
     try:
         with yt_dlp.YoutubeDL(options) as client:
-            apply_session(client.cookiejar, sys.stdin.buffer.read().decode("utf-8"))
-            info = client.extract_info(sys.argv[1], download=False)
-            formats = [{k: f.get(k) for k in ("url", "height", "fps", "vcodec", "acodec", "has_drm", "protocol")}
-                       for f in info.get("formats", [])]
-            print(json.dumps({"url": info.get("url"), "formats": formats}))
+            if sys.argv[1] == "--worker":
+                for line in sys.stdin.buffer:
+                    link, header = json.loads(line)
+                    result = extract(client, link, header)
+                    del line, header
+                    print(json.dumps(result, separators=(",", ":")), flush=True)
+            else:
+                print(json.dumps(extract(client,sys.argv[1],sys.stdin.buffer.read().decode("utf-8"))))
     except Exception as exc:
         message = str(exc).lower()
-        for code, terms in [(2, ("confirm your age", "age-restricted")),
+        for code, terms in [(8, ("not a bot",)),
+                            (2, ("confirm your age", "age-restricted")),
                             (7, ("403",)), (5, ("sign in", "login required")),
                             (4, ("timed out", "connection", "resolve", "getaddrinfo")),
                             (3, ("format", "challenge", "javascript"))]:

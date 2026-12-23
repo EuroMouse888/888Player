@@ -321,6 +321,12 @@ fn verified(items: &[&str], error: String) -> State {
 }
 
 #[test]
+#[ignore = "Checks installed playback tools without changing them"]
+fn installed_tools_check() {
+    let items=missing();
+    assert!(items.is_empty(),"Missing: {items:?}");
+}
+#[test]
 fn setup_requires_verified_tools() {
     assert!(matches!(verified(&["WebView2"], String::new()), State::Failed(_)));
     assert!(matches!(verified(&[], String::new()), State::Restart));
