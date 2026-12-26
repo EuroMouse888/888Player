@@ -152,21 +152,31 @@ pub fn lastfm_window() -> Result<(), String> {
 }
 
 pub fn playlist_cover(id: &str) -> Result<(), String> {
+    web_action(id,None)
+}
+pub fn web_action(id: &str, rating:Option<bool>) -> Result<(), String> {
     use std::io::Read;
     use windows58::core::{Interface,HSTRING};
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
     use wry::WebViewExtWindows;
-    if !id.starts_with("PL") || !id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')) {
+    if rating.is_none() && !id.starts_with("PL") || !id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')) {
         return Err("Invalid playlist".into());
     }
     let mut session = String::new();
     std::io::stdin().take(65536).read_to_string(&mut session).map_err(|e|e.to_string())?;
     if session.is_empty() || session.contains(['\n','\r','\0']) {return Err("Invalid session".into());}
-    let mut events = EventLoop::new();
+    let mut builder=tao::event_loop::EventLoopBuilder::new();
+    builder.with_any_thread(true);
+    let mut events = builder.build();
     let window = WindowBuilder::new().with_title("888Player · Edit playlist cover on YouTube")
+        .with_visible(rating.is_none())
         .with_inner_size(tao::dpi::LogicalSize::new(1150.,800.))
         .build(&events).map_err(|e|e.to_string())?;
-    let view = WebViewBuilder::new().with_incognito(true)
+    let mut web = WebViewBuilder::new().with_incognito(true);
+    if rating.is_some(){
+        web=web.with_autoplay(false).with_initialization_script(include_str!("../tools/heart_pause.js"));
+    }
+    let view = web
         .with_navigation_handler(|s| s=="about:blank" || url::Url::parse(&s).is_ok_and(|u|
             u.scheme()=="https" && matches!(u.host_str(),Some("www.youtube.com"|"youtube.com"|"music.youtube.com"))))
         .with_new_window_req_handler(|_| false)
@@ -190,6 +200,33 @@ pub fn playlist_cover(id: &str) -> Result<(), String> {
         Ok(())
     };
     load().map_err(|e|e.to_string())?;
+    if let Some(on)=rating{
+        let video=id;
+        if video.len()!=11 || !video.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')){return Err("Invalid video".into())}
+        let url=format!("https://music.youtube.com/watch?v={video}");
+        view.load_url(&url).map_err(|e|e.to_string())?;
+        let started=Instant::now();
+        let mut last=started;
+        let script=include_str!("../tools/heart.js").replace("VIDEO_ID",video).replace("WANT_LIKE",if on{"true"}else{"false"});
+        let (tx,rx)=std::sync::mpsc::channel();
+        let mut done=false;
+        events.run_return(|_,_,control|{
+            *control=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(200));
+            done|=rx.try_recv().is_ok();
+            if started.elapsed()>Duration::from_secs(17) || done {
+                *control=ControlFlow::Exit;return;
+            }
+            if last.elapsed()>Duration::from_millis(400){
+                last=Instant::now();
+                let out=tx.clone();
+                let _=view.evaluate_script_with_callback(&script,move|s|{
+                    if s=="\"done\"" {let _=out.send(());}
+                });
+            }
+        });
+        if done{return Ok(())}
+        return Err("Web rating failed".into())
+    }
     view.load_url(&format!("https://www.youtube.com/playlist?list={id}")).map_err(|e|e.to_string())?;
     events.run_return(|event,_,control| {
         *control=ControlFlow::Wait;

@@ -22,7 +22,7 @@ jobs:
       - name: Build and verify Linux x64
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth
+          sudo apt-get install -y pkg-config libasound2-dev python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth rpm
           xvfb-run -a /usr/bin/python3 -I tools/linux_signin.py --smoke
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=source --remap-path-prefix=$HOME=build -C strip=symbols"
           cargo test --release --locked -- account:: music:: language:: --test-threads=1
@@ -35,10 +35,18 @@ jobs:
           sudo dpkg --root="$PWD/unpacked" --unpack dist/*.deb
           test -s unpacked/usr/share/doc/player888/copyright
           unpacked/usr/bin/888Player --version
+          version="${GITHUB_REF_NAME#v}"
+          rpmbuild -bb --define "_topdir $PWD/rpmbuild" \
+            --define "player_root $PWD/unpacked" --define "player_version $version" tools/player888.spec
+          cp rpmbuild/RPMS/x86_64/player888-"$version"-*.x86_64.rpm "dist/888Player-$GITHUB_REF_NAME-fedora-x86_64.rpm"
+          rpm -qpl dist/*.rpm > rpm-files.txt
+          grep -Fx /usr/bin/888Player rpm-files.txt
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64
-          path: dist/888Player-*-linux-x64.deb
+          path: |
+            dist/888Player-*-linux-x64.deb
+            dist/888Player-*-fedora-x86_64.rpm
           if-no-files-found: error
   windows:
     needs: linux
@@ -79,18 +87,13 @@ jobs:
             "--remap-path-prefix=$env:GITHUB_WORKSPACE=source"
           ) -join [char]31
           cargo build --target x86_64-pc-windows-msvc --locked --release --features distribution
-      - name: Package portable release
+      - name: Check standalone executable
         shell: pwsh
         run: |
           $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           if (!$dumpbin) { throw "Cannot inspect Windows imports" }
           $imports = & $dumpbin.FullName /dependents target/x86_64-pc-windows-msvc/release/888Player.exe
           if ($LASTEXITCODE -ne 0 -or $imports -match 'WebView2Loader\.dll|VCRUNTIME140.*\.dll|MSVCP140.*\.dll') { throw "Standalone executable requires an external loader or CRT" }
-          New-Item -ItemType Directory -Path portable | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/888Player.exe portable/888Player.exe
-          Copy-Item LICENSE portable/
-          Copy-Item docs/INSTALL.md portable/README.md
-          Compress-Archive -LiteralPath portable/888Player.exe,portable/LICENSE,portable/README.md -DestinationPath "888Player-$env:GITHUB_REF_NAME-windows-x64.zip"
       - uses: actions/download-artifact@v4
         with:
           name: linux-x64
@@ -102,6 +105,7 @@ jobs:
           $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
           $options = if (Test-Path $notes) { '--notes-file', $notes } else { '--generate-notes' }
           gh release create "$env:GITHUB_REF_NAME" --verify-tag `
-            "portable/888Player.exe" "888Player-$env:GITHUB_REF_NAME-windows-x64.zip" `
+            "target/x86_64-pc-windows-msvc/release/888Player.exe" `
+            "888Player-$env:GITHUB_REF_NAME-fedora-x86_64.rpm" `
             "888Player-$env:GITHUB_REF_NAME-linux-x64.deb" `
             --title "888Player $env:GITHUB_REF_NAME" @options

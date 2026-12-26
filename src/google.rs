@@ -74,6 +74,10 @@ fn request(url: &str, bearer: &str, body: Option<String>, method: Option<&str>) 
     let mut c = cmd("curl.exe");
     if let Some(method) = method { c.args(["-X", method]); }
     c.args(["-q", "-sS", "--max-time", "25", "--config", "-", url]);
+    let liking=url.starts_with(&format!("{API}/videos/rate?")) && url.ends_with("&rating=like");
+    if liking {
+        c.args(["--fail-with-body","--max-time","9"]);
+    }
     let mut config = String::new();
     if !bearer.is_empty() {
         if bearer.contains(['\n', '\r', '"', '\\']) {
@@ -92,6 +96,9 @@ fn request(url: &str, bearer: &str, body: Option<String>, method: Option<&str>) 
         .map_err(|e| e.to_string())?;
     let written = proc.stdin.take().unwrap().write_all(config.as_bytes());
     let out = proc.wait_with_output().map_err(|e| e.to_string())?;
+    if liking && out.status.code()==Some(22) {
+        return Err("YouTube Music did not confirm the change".into());
+    }
     if written.is_err() || !out.status.success() {
         return Err("Cannot reach Google. Check your connection.".into());
     }
@@ -421,17 +428,7 @@ impl Session {
                 &self.token()?,
                 Some(String::new()),
             )?;
-            if rating=="like" {
-                for delay in [350,900,1800] {
-                    std::thread::sleep(std::time::Duration::from_millis(delay));
-                    let result=self.api(&format!("videos/getRating?{}",form(&[("id",id)])),None)?;
-                    if result["items"].as_array().is_some_and(|items|items.iter().any(|v|
-                        v["videoId"]==id && v["rating"]=="like")){
-                        return Ok("Rating updated".into());
-                    }
-                }
-                return Err("Could not verify this song in Liked songs".into());
-            }
+            // videos.rate confirms success with HTTP 204 and no response body.
             return Ok("Rating updated".into());
         };
         self.api("playlistItems?part=snippet",Some(json!({"snippet":{"playlistId":playlist,"resourceId":{"kind":"youtube#video","videoId":id}}})))?;

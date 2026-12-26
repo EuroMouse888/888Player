@@ -337,6 +337,8 @@ For you|Para ti
 Collections|Colecciones
 Recommended playlists|Listas recomendadas
 Liked songs|Canciones que me gustan
+Updating rating on YouTube Music...|Actualizando la valoración en YouTube Music...
+YouTube Music did not confirm the change|YouTube Music no confirmó el cambio
 Could not verify this song in Liked songs|No se pudo confirmar la canción en Canciones que me gustan
 Channel|Canal
 Playlist|Lista

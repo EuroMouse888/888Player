@@ -131,6 +131,7 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
         assert!(auth.contains("X-Goog-AuthUser: 2\n"));
         return match endpoint {
             "account/account_menu"=>Ok(json!({"responseContext":{"mainAppWebResponseContext":{"loggedOut":false}}})),
+            "next" if body["videoId"]=="privateSong"=>Ok(json!({})),
             "like/like" | "like/removelike" if body["target"]["videoId"]=="privateSong" =>
                 Ok(json!({"status":"STATUS_SUCCEEDED"})),
             "browse" if body["browseId"]=="VLprivate" || body["browseId"]=="FEmusic_liked_playlists" || body["browseId"]=="VLLM" =>
@@ -166,6 +167,10 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
     };
     body["context"] =
         json!({"client":{"clientName":"WEB_REMIX","clientVersion":version,"hl":"en"},"user":{}});
+    let rating=endpoint=="like/like";
+    let client=if rating {
+        format!("X-YouTube-Client-Name: 67\nX-YouTube-Client-Version: {version}\nReferer: {ORIGIN}/\n")
+    }else{String::new()};
     let mut child = cmd("curl.exe")
         .args([
             "-q",
@@ -173,7 +178,7 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
             "--include",
             "--suppress-connect-headers",
             "--max-time",
-            "20",
+            if rating {"9"} else if required && endpoint=="next" {"4"} else {"20"},
             "--header",
             "@-",
             "--data-binary",
@@ -186,7 +191,7 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
         .spawn()
         .map_err(|e| e.to_string())?;
     let sent = child.stdin.take().unwrap().write_all(
-        format!("Content-Type: application/json\nOrigin: {ORIGIN}\nX-Origin: {ORIGIN}\n{auth}")
+        format!("Content-Type: application/json\nOrigin: {ORIGIN}\nX-Origin: {ORIGIN}\n{client}{auth}")
             .as_bytes(),
     );
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -201,6 +206,9 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
     let v: Value=serde_json::from_str(json).map_err(|_| "Invalid YouTube Music response")?;
     if let Some(e) = v["error"]["message"].as_str() {
         return Err(e.chars().take(180).collect());
+    }
+    if rating && (!v["error"].is_null() || response.split_whitespace().nth(1)!=Some("200")){
+        return Err("YouTube Music did not confirm the change".into());
     }
     let logged_out=&v["responseContext"]["mainAppWebResponseContext"]["loggedOut"];
     if required && *logged_out == true {
@@ -728,7 +736,7 @@ pub fn subtitle_lyrics(video: &str) -> Option<String> {
 fn like_params<'a>(v:&'a Value,id:&str)->Option<&'a str>{
     let e=&v["likeEndpoint"];
     if e["status"]=="LIKE" && e["target"]["videoId"]==id {
-        return e["params"].as_str();
+        return e["likeParams"].as_str().or_else(||e["params"].as_str()).filter(|p|!p.is_empty());
     }
     match v {
         Value::Object(o)=>o.values().find_map(|x|like_params(x,id)),
@@ -736,34 +744,118 @@ fn like_params<'a>(v:&'a Value,id:&str)->Option<&'a str>{
         _=>None,
     }
 }
-fn save_like(id:&str,mut request:impl FnMut(&str,Value)->Result<Value>,pause:impl Fn(u64))->Result<String>{
-    let mut body=json!({"target":{"videoId":id}});
-    for attempt in 0..3 {
-        if attempt==1 {
-            // Only reuse parameters issued for this song and this action.
-            let next=request("next",json!({"videoId":id,"isAudioOnly":true}))?;
-            if let Some(params)=like_params(&next,id){body["params"]=json!(params);}
-        }
-        if attempt<2 {
-            let response=request("like/like",body.clone())?;
-            if response["status"].as_str().is_some_and(|s|s!="STATUS_SUCCEEDED"){
-                return Err("YouTube Music did not confirm the change".into());
+fn song_liked(v:&Value,id:&str)->Option<bool>{
+    for key in ["likeStatusEntity","likeButtonRenderer","musicLikeButtonRenderer"] {
+        let item=&v[key];
+        if item["videoId"]==id || item["target"]["videoId"]==id {
+            match item["likeStatus"].as_str() {
+                Some("LIKE"|"LIKE_STATUS_LIKE")=>return Some(true),
+                Some("DISLIKE"|"INDIFFERENT"|"LIKE_STATUS_DISLIKE"|"LIKE_STATUS_INDIFFERENT")=>return Some(false),
+                _=>(),
             }
         }
-        pause([350,900,1800][attempt]);
-        let mut page=Page::default();
-        page.separate=true;
-        page.visit(&request("browse",json!({"browseId":"VLLM"}))?);
-        if page.tracks.iter().any(|t|t.url.strip_prefix(VIDEO)==Some(id)){
+    }
+    match v {
+        Value::Object(o)=>o.values().find_map(|x|song_liked(x,id)),
+        Value::Array(a)=>a.iter().find_map(|x|song_liked(x,id)),
+        _=>None,
+    }
+}
+fn save_like(id:&str,mut request:impl FnMut(&str,Value)->Result<Value>)->Result<String>{
+    let mut body=json!({"target":{"videoId":id}});
+    // The button exposes its token as params, but the write field is likeParams.
+    if let Ok(next)=request("next",json!({"videoId":id,"isAudioOnly":true})) {
+        if let Some(params)=like_params(&next,id){body["likeParams"]=json!(params);}
+    }
+    let response=request("like/like",body)?;
+    let rejected="YouTube Music did not confirm the change";
+    if !response["error"].is_null() || response["status"].as_str().is_some_and(|s|s!="STATUS_SUCCEEDED"){
+        return Err(rejected.into());
+    }
+    // The library can lag behind a successful write. Prefer the mutation
+    // returned by YouTube and never resend a rating to verify it.
+    match song_liked(&response,id) {
+        Some(false)=>return Err(rejected.into()),
+        Some(true)=>return Ok("YouTube Music updated".into()),
+        None if response["status"]=="STATUS_SUCCEEDED"=>return Ok("YouTube Music updated".into()),
+        _=>(),
+    }
+    for action in response["actions"].as_array().into_iter().flatten(){
+        let toast=&action["addToToastAction"]["item"]["notificationTextRenderer"]["successResponseText"];
+        let message=toast["simpleText"].as_str().map(str::to_owned).unwrap_or_else(||text(toast));
+        if message.to_lowercase().contains("added to liked songs"){
             return Ok("YouTube Music updated".into());
         }
     }
+    let mut page=Page::default();
+    page.separate=true;
+    page.visit(&request("browse",json!({"browseId":"VLLM"}))?);
+    if page.tracks.iter().any(|t|t.url.strip_prefix(VIDEO)==Some(id)){
+        return Ok("YouTube Music updated".into());
+    }
     Err("Could not verify this song in Liked songs".into())
 }
+#[cfg(any(target_os="linux",all(windows,feature="distribution")))]
+fn browser_rating(id:&str,on:bool)->Result<String>{
+    if id.len()!=11 || !id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')){
+        return Err("Invalid video".into());
+    }
+    let cookie=playback_cookie().ok_or("Connect a Google account first")?;
+    let rejected="YouTube Music did not confirm the change";
+    #[cfg(windows)]
+    let mut helper=cmd(&std::env::current_exe().map_err(|_|rejected)?.to_string_lossy());
+    #[cfg(target_os="linux")]
+    let mut helper={
+        let mut c=cmd("/usr/bin/python3");
+        let loader=include_str!("../tools/linux_signin.py").split("def run(").next().unwrap();
+        c.args(["-I","-c",&format!("{loader}\n{}\nheart({}, {})",include_str!("../tools/linux_heart.py"),
+            json!(include_str!("../tools/heart_pause.js")),json!(include_str!("../tools/heart.js")))]);
+        c
+    };
+    let first_page=||->Result<bool>{
+        let mut page=Page::default();
+        page.separate=true;
+        page.visit(&post("browse",json!({"browseId":"VLLM"}),true)?);
+        if !page.main_shelf_seen && page.tracks.is_empty(){return Err(rejected.into())}
+        Ok(page.tracks.iter().any(|t|t.url.strip_prefix(VIDEO)==Some(id)))
+    };
+    let previously_visible=!on && first_page()?;
+    let mut child=helper.args(["--music-rating",id,if on{"on"}else{"off"}])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_|rejected)?;
+    let sent=child.stdin.take().unwrap().write_all(cookie.as_bytes());
+    if !child.wait().map_err(|_|rejected)?.success() || sent.is_err(){return Err(rejected.into())}
+    verify_rating(id,on,previously_visible,first_page,||post("next",json!({"videoId":id,"isAudioOnly":true}),true),std::thread::sleep)
+}
+fn verify_rating(id:&str,on:bool,previously_visible:bool,mut first_page:impl FnMut()->Result<bool>,
+    next:impl Fn()->Result<Value>,pause:impl Fn(Duration))->Result<String>{
+    for delay in [0,900,2100] {
+        if delay!=0 {pause(Duration::from_millis(delay));}
+        let present=first_page()?;
+        if present==on && (on || previously_visible) {return Ok("YouTube Music updated".into())}
+        if !on && !present && !previously_visible {
+            let next=next()?;
+            if song_liked(&next,id)==Some(false) || neutral_button(&next,id){return Ok("YouTube Music updated".into())}
+        }
+    }
+    Err("YouTube Music did not confirm the change".into())
+}
+fn neutral_button(v:&Value,id:&str)->bool{
+    let bar=&v["likeButtonRenderer"];
+    if bar["likeStatus"]=="INDIFFERENT" && bar["serviceEndpoints"].as_array().is_some_and(|a|
+        a.iter().any(|e|e["likeEndpoint"]["target"]["videoId"]==id)){return true}
+    match v{
+        Value::Array(a)=>a.iter().any(|x|neutral_button(x,id)),
+        Value::Object(o)=>o.values().any(|x|neutral_button(x,id)),
+        _=>false,
+    }
+}
 pub fn change(action: &str, id: &str) -> Result<String> {
+    #[cfg(any(target_os="linux",all(windows,feature="distribution")))]
+    if !cfg!(test) && matches!(action,"Like"|"Remove rating"){
+        return browser_rating(id,action=="Like");
+    }
     if action=="Like" {
-        return save_like(id,|endpoint,body|post(endpoint,body,true),
-            |ms|std::thread::sleep(Duration::from_millis(ms)));
+        return save_like(id,|endpoint,body|post(endpoint,body,true));
     }
     let v = if let Some(title) = action.strip_prefix("new:") {
         let mut body = json!({"title":title,"privacyStatus":"PRIVATE"});
@@ -811,26 +903,49 @@ pub fn change(action: &str, id: &str) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
-    fn like_requires_remote_song_and_retries_with_matching_params(){
+    fn browser_heart_waits_for_real_membership_change(){
+        for on in [true,false] {
+            let mut rows=[!on,on].into_iter();
+            assert!(verify_rating("song",on,!on,||Ok(rows.next().unwrap()),||panic!(),|_|{}).is_ok());
+            assert!(verify_rating("song",on,!on,||Ok(!on),||panic!(),|_|{}).is_err());
+        }
+        assert!(verify_rating("song",false,false,||Ok(false),||Ok(json!({})),|_|{}).is_err());
+    }
+    #[test]
+    fn like_uses_write_confirmation_without_waiting_for_library(){
+        let result=save_like("song",|endpoint,body|{
+            if endpoint=="next" {return Ok(json!([
+                {"likeEndpoint":{"status":"LIKE","target":{"videoId":"other"},"params":"wrong"}},
+                {"likeEndpoint":{"status":"LIKE","target":{"videoId":"song"},"params":"right"}}]));}
+            assert_eq!(endpoint,"like/like");
+            assert_eq!(body["target"]["videoId"],"song");
+            assert_eq!(body["likeParams"],"right");
+            assert!(body.get("params").is_none());
+            Ok(json!({"frameworkUpdates":{"entityBatchUpdate":{"mutations":[
+                {"payload":{"likeStatusEntity":{"videoId":"song","likeStatus":"LIKE_STATUS_LIKE"}}}
+            ]}}}))
+        });
+        assert!(result.is_ok());
+        assert!(save_like("song",|_,_|Ok(json!({"status":"STATUS_FAILED"}))).is_err());
+        assert!(save_like("song",|_,_|Ok(json!({"likeButtonRenderer":{"target":{"videoId":"other"},"likeStatus":"LIKE"}}))).is_err());
+    }
+    #[test]
+    fn ambiguous_like_checks_remote_song_without_repeating_write(){
         let mut writes=0;
-        let result=save_like("song",|endpoint,body|Ok(match endpoint {
+        let result=save_like("song",|endpoint,_|Ok(match endpoint {
             "like/like"=>{
                 writes+=1;
-                if writes==2 {assert_eq!(body["params"],"right");}
                 json!({"actions":[]})
             }
-            "next"=>json!([
-                {"likeEndpoint":{"status":"LIKE","target":{"videoId":"other"},"params":"wrong"}},
-                {"likeEndpoint":{"status":"LIKE","target":{"videoId":"song"},"params":"right"}}]),
-            "browse" if writes==2=>json!({"musicPlaylistShelfRenderer":{"contents":[
+            "browse"=>json!({"musicPlaylistShelfRenderer":{"contents":[
                 {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"song"},
                 "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song"}]}}}]}}
             ]}}),
             _=>json!({})
-        }),|_|{});
+        }));
         assert!(result.is_ok());
-        assert_eq!(writes,2);
-        assert!(save_like("song",|_,_|Ok(json!({"actions":[]})),|_|{}).is_err());
+        assert_eq!(writes,1);
+        assert!(save_like("song",|_,_|Ok(json!({"actions":[]}))).is_err());
     }
     #[test]
     fn playlist_rows() {

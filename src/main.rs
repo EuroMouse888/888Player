@@ -352,6 +352,9 @@ impl Player {
         self.likes_sync=None;
     }
     fn change(&mut self, action: String, id: String) {
+        let id=if matches!(action.as_str(),"Like"|"Remove rating") {
+            id.split(['&','#']).next().unwrap_or_default().to_owned()
+        }else{id};
         if self.account.name.is_empty() {
             self.account.open = true;
             return;
@@ -369,12 +372,15 @@ impl Player {
         self.pending_change = Some(rx);
         if matches!(action.as_str(), "Like" | "Dislike" | "Remove rating") {
             self.pending_rating = Some((id.clone(), action == "Like"));
+            self.status="Updating rating on YouTube Music...".into();
         }
+        let repaint=self.repaint.clone();
         std::thread::spawn(move || {
             let _ = tx.send(match session {
                 Some(g) => g.change(&action, &id),
                 None => music::change(&action, &id),
             });
+            if let Some(ctx)=repaint {ctx.request_repaint();}
         });
     }
     fn filter_channel(&mut self) {
@@ -751,10 +757,15 @@ impl Player {
             }
             self.rating_updates.clear();
         }
-        if let Some(result) = self.pending_change.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(result) = self.pending_change.as_ref().and_then(|r| match r.try_recv(){
+            Ok(result)=>Some(result),
+            Err(TryRecvError::Disconnected) if self.pending_rating.is_some()=>Some(Err("YouTube Music did not confirm the change".into())),
+            _=>None,
+        }) {
             self.pending_change = None;
+            let adding_like=matches!(self.pending_rating,Some((_,true)));
             if let Some((id, liked)) = self.pending_rating.take().filter(|_| result.is_ok()) {
-                if self.likes_sync.is_some() {self.rating_updates.insert(id.clone(),liked);}
+                if self.likes_sync.is_some() || self.section=="VLLM" && self.page.is_some() {self.rating_updates.insert(id.clone(),liked);}
                 if liked { self.liked.insert(id); } else { self.liked.remove(&id); }
             }
             if let Some((section,from,to,item))=self.pending_move.take() {
@@ -771,10 +782,10 @@ impl Player {
             }
             let edited = matches!(result.as_deref(), Ok("YouTube playlist updated" | "Cover window closed"));
             if edited { self.covers = Default::default(); }
-            if edited || result.is_ok() && self.section == "FEmusic_liked_playlists" {
+            if edited || !adding_like && result.is_ok() && self.section == "FEmusic_liked_playlists" {
                 self.browse("Playlists".into(), "FEmusic_liked_playlists".into())
             }
-            if result.is_ok() && self.section.starts_with("VL") {
+            if !adding_like && result.is_ok() && self.section.starts_with("VL") {
                 self.library.cache.remove(&self.section);
                 self.browse(self.heading.clone(), self.section.clone());
             }
@@ -2293,6 +2304,9 @@ fn main() -> eframe::Result {
     #[cfg(all(windows,feature="distribution"))]
     {
         let args: Vec<String> = std::env::args().collect();
+        if args.len()==4 && args[1]=="--music-rating" && matches!(args[3].as_str(),"on"|"off") {
+            std::process::exit(if weblogin::web_action(&args[2],Some(args[3]=="on")).is_ok(){0}else{1});
+        }
         if args.get(1).is_some_and(|a|a=="--lastfm-web") {
             if weblogin::lastfm_window().is_err(){let _=cmd("explorer.exe").arg("https://www.last.fm/login").spawn();}
             return Ok(());
