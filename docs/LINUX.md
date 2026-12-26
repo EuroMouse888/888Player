@@ -1,9 +1,9 @@
-# 888Player 1.0.9 · Linux x64
+# 888Player 1.1.0 · Linux x64
 
 En Debian, Ubuntu o Linux Mint de 64 bits (amd64), abre una terminal en la carpeta de descarga e instala el paquete:
 
 ```sh
-sudo apt install ./888Player-v1.0.9-linux-x64.deb
+sudo apt install ./888Player-v1.1.0-linux-x64.deb
 ```
 
 Abre **888Player** desde Aplicaciones. Para instalar yt-dlp y Deno, usa **Personalizar → General → Herramientas de reproducción → Reparar herramientas de reproducción**. Para actualizar, instala el nuevo `.deb` sin borrar los datos de usuario.

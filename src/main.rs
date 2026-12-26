@@ -147,6 +147,8 @@ updates:updates::Updater,
     pending_change: Option<Receiver<Result<String, String>>>,
     pending_rating: Option<(String, bool)>,
     liked: std::collections::HashSet<String>,
+    likes_sync: Option<(Receiver<Result<music::Page,String>>,Sender<()>)>,
+    rating_updates: std::collections::HashMap<String,bool>,
     links: Vec<(String, String)>,
     playlist_edit: Option<editor::Editor>,
     playlists: Vec<(String, String)>,
@@ -229,6 +231,9 @@ impl Drop for Player {
 }
 impl Player {
     fn browse(&mut self, name: String, id: String) {
+        if id=="VLLM" {
+            self.library.cache.remove(&id);
+        }
         if self.settings.data["preload"] != false {
             streams::warm_extractor();
         }
@@ -317,6 +322,34 @@ impl Player {
                 if let Some(ctx) = repaint { ctx.request_repaint(); }
             }
         });
+    }
+    fn sync_likes(&mut self) {
+        let session=self.account.google.clone();
+        let repaint=self.repaint.clone();
+        let (tx,rx)=channel();
+        let (stop,cancel)=channel();
+        self.likes_sync=Some((rx,stop));
+        self.rating_updates.clear();
+        std::thread::spawn(move||{
+            let active=||matches!(cancel.try_recv(),Err(TryRecvError::Empty));
+            let result=playlist::load_library(||{
+                if !active() {return Err("Cancelled".into())}
+                playlist::browse("VLLM",session.clone(),&|_|active())
+            },std::thread::sleep);
+            if tx.send(result).is_ok() {
+                if let Some(ctx)=repaint {ctx.request_repaint();}
+            }
+        });
+    }
+    fn apply_likes(&mut self, page:&music::Page) {
+        self.liked=page.tracks.iter().filter_map(|t|t.url.strip_prefix(music::VIDEO))
+            .filter_map(|s|s.split(['&','#']).next()).filter(|s|!s.is_empty())
+            .map(str::to_owned).collect();
+        // A slow library response can predate a confirmed rating change.
+        for (id,liked) in self.rating_updates.drain() {
+            if liked {self.liked.insert(id);} else {self.liked.remove(&id);}
+        }
+        self.likes_sync=None;
     }
     fn change(&mut self, action: String, id: String) {
         if self.account.name.is_empty() {
@@ -709,9 +742,19 @@ impl Player {
         self.apply_seek(Instant::now());
         self.ensure_autoplay();
         streams::release_idle_worker();
+        if let Some(result)=self.likes_sync.as_ref().and_then(|(r,_)|r.try_recv().ok()) {
+            self.likes_sync=None;
+            match result {
+                Ok(page)=>self.apply_likes(&page),
+                Err(error) if error=="YouTube Music session expired"=>self.library_failed(error),
+                Err(_)=>(),
+            }
+            self.rating_updates.clear();
+        }
         if let Some(result) = self.pending_change.as_ref().and_then(|r| r.try_recv().ok()) {
             self.pending_change = None;
             if let Some((id, liked)) = self.pending_rating.take().filter(|_| result.is_ok()) {
+                if self.likes_sync.is_some() {self.rating_updates.insert(id.clone(),liked);}
                 if liked { self.liked.insert(id); } else { self.liked.remove(&id); }
             }
             if let Some((section,from,to,item))=self.pending_move.take() {
@@ -735,7 +778,10 @@ impl Player {
                 self.library.cache.remove(&self.section);
                 self.browse(self.heading.clone(), self.section.clone());
             }
-            self.status = result.unwrap_or_else(|e| e);
+            match result {
+                Err(e)=>self.library_failed(e),
+                Ok(message)=>self.status=message,
+            }
             }
         }
         if let Some((done, result)) = self.page.as_ref().and_then(|r| r.try_iter().last()) {
@@ -747,7 +793,7 @@ impl Player {
                     self.account.checking = false;
                     self.receive_page(p, done)
                 }
-                Err(e) if self.section == "FEmusic_liked_playlists" => self.library_failed(e),
+                Err(e) if self.section == "FEmusic_liked_playlists" || self.section.starts_with("VL") => self.library_failed(e),
                 Err(e) => self.status = e,
             }
         }
@@ -2320,6 +2366,22 @@ p.updates.start(&p.settings.data);
             }))
         }),
     )
+}
+#[test]
+fn liked_songs_refresh_respects_confirmed_changes() {
+    let mut p=Player::default();
+    p.liked.insert("stale".into());
+    p.rating_updates.insert("removed".into(),false);
+    p.rating_updates.insert("added".into(),true);
+    let mut page=music::Page::default();
+    for id in ["removed","saved&list=LM"] {
+        page.tracks.push(Track{url:format!("{}{id}",music::VIDEO),..Default::default()});
+    }
+    p.apply_likes(&page);
+    assert_eq!(p.liked,std::collections::HashSet::from(["added".into(),"saved".into()]));
+    p.section="VLLM".into();
+    p.receive_page(music::Page::default(),true);
+    assert!(p.liked.is_empty());
 }
 #[test]
 fn metadata() {

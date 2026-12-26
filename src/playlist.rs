@@ -247,6 +247,9 @@ impl Player {
         })
     }
     pub fn receive_page(&mut self, p: music::Page, done: bool) {
+        if done && self.section=="VLLM" {
+            self.apply_likes(&p);
+        }
         self.covers.artwork.extend(p.artwork.clone());
         if self.section == "FEmusic_liked_playlists" {
             self.playlists = p.links.clone()

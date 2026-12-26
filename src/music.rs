@@ -125,6 +125,21 @@ fn post(endpoint: &str, body: Value, required: bool) -> Result<Value> {
 }
 fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut Value>) -> Result<Value> {
     let auth=session.as_deref().map(headers).transpose()?.unwrap_or_default();
+    #[cfg(test)]
+    if auth.starts_with("Cookie: __Secure-3PAPISID=restart-test\n") {
+        assert!(required && auth.contains("Authorization: SAPISIDHASH "));
+        assert!(auth.contains("X-Goog-AuthUser: 2\n"));
+        return match endpoint {
+            "like/like" | "like/removelike" if body["target"]["videoId"]=="privateSong" =>
+                Ok(json!({"status":"STATUS_SUCCEEDED"})),
+            "browse" if body["browseId"]=="VLprivate" || body["browseId"]=="FEmusic_liked_playlists" || body["browseId"]=="VLLM" =>
+                Ok(json!({"musicPlaylistShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{
+                    "playlistItemData":{"videoId":"privateSong"},
+                    "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Private"}]}}}]
+                }}]}})),
+            _=>Err("Unexpected test request".into()),
+        };
+    }
     #[cfg(windows)]
     let version = {
     #[link(name = "kernel32")]
@@ -525,7 +540,8 @@ fn lyrics_browse_id(v: &Value) -> Option<&str> {
     })
 }
 pub fn browse_pages(id: &str, publish: &dyn Fn(&Page) -> bool) -> Result<Page> {
-    let required = matches!(id, "VLLM" | "FEmusic_liked_playlists" | "FEmusic_home");
+    let required = matches!(id, "VLLM" | "FEmusic_liked_playlists" | "FEmusic_home")
+        || (id.starts_with("VL") && signed_in_playback());
     if let Some(query)=id.strip_prefix("channels:") {
         let mut url=url::Url::parse("https://www.youtube.com/results").unwrap();
         url.query_pairs_mut().append_pair("search_query",query).append_pair("sp","EgIQAg==");
@@ -627,10 +643,15 @@ pub fn browse_pages(id: &str, publish: &dyn Fn(&Page) -> bool) -> Result<Page> {
             return Err("Cancelled".into());
         }
         let token = std::mem::take(&mut page.continuation);
-        let Ok(v) = post("browse", json!({"continuation":token}), required) else {
-            break;
+        let v = match post("browse", json!({"continuation":token}), required) {
+            Ok(v)=>v,
+            Err(error) if id=="VLLM"=>return Err(error),
+            Err(_)=>break,
         };
         page.visit(&v);
+    }
+    if id=="VLLM" && page.main_shelf_seen && page.tracks.is_empty() {
+        return Ok(page);
     }
     if page.tracks.is_empty()
         && page.links.is_empty()

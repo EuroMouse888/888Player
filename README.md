@@ -18,6 +18,13 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.1.0
+
+- The heart button syncs with YouTube’s **Liked songs** when you sign in and whenever you open the list. Rating changes appear after YouTube confirms them.
+
+- With **Reconnect last account on startup** enabled, 888Player activates the last saved account before you can open a private playlist or rate a song. This also applies after restarting the computer or updating the player.
+- Signing out or disabling automatic reconnection keeps the account disconnected. If Google revokes access, sign in again.
+
 ## New in 1.0.9
 
 - [Linux x64 installation and dependencies](docs/LINUX.md). Download the `.deb` from [Releases](https://github.com/EuroMouse888/888Player/releases/latest).
