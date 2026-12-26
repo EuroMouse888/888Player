@@ -337,6 +337,7 @@ For you|Para ti
 Collections|Colecciones
 Recommended playlists|Listas recomendadas
 Liked songs|Canciones que me gustan
+Could not verify this song in Liked songs|No se pudo confirmar la canción en Canciones que me gustan
 Channel|Canal
 Playlist|Lista
 No results|Sin resultados

@@ -18,6 +18,11 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.1.1
+
+- Automatic reconnection validates the last active account before syncing playlists and likes. Signing out or disabling reconnection still prevents automatic login.
+- Likes are checked against YouTube Music's Liked songs or the Google account's video rating before the heart changes.
+
 ## New in 1.1.0
 
 - The heart button syncs with YouTube’s **Liked songs** when you sign in and whenever you open the list. Rating changes appear after YouTube confirms them.

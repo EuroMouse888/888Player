@@ -28,6 +28,7 @@ pub struct Account {
     selected: Option<usize>,
     pub(super) checking: bool,
     retry_saved: bool,
+    pub(super) startup_pending: bool,
     reconnecting: bool,
     pub(super) startup_library: Option<Receiver<(bool,Result<music::Page,String>)>>,
     #[cfg(all(windows,feature="distribution"))]
@@ -143,8 +144,8 @@ impl Account {
             self.saved.len() - 1
         });
     }
-    // A temporary network failure at startup must not drop a remembered account.
-    // The first library request checks the credentials with the service.
+    // Inspect the persisted selection without contacting Google in storage tests.
+    #[cfg(test)]
     fn startup_session(&self) -> Option<Connected> {
         if !self.auto {
             return None;
@@ -174,6 +175,7 @@ impl Account {
             self.selected = None
         }
         let stored = self.selected.and_then(|i| self.saved.get(i)).cloned();
+        let startup=mode=="saved" && self.startup_pending;
         #[cfg(all(windows,feature="distribution"))]
         let profile=if mode=="renew" {
             stored.as_ref().and_then(|v|v["music"]["profile"].as_str()).map(str::to_owned)
@@ -194,7 +196,12 @@ impl Account {
                         return Ok((s.name()?, Some(s), None));
                     }
                     let mut source = v["music"].clone();
-                    return Ok((music::account(&mut source,v["name"].as_str())?, None, Some(source)));
+                    let mut name=music::account(&mut source,v["name"].as_str());
+                    if startup && name.as_ref().is_err_and(|e|e.contains("Cannot reach")) {
+                        std::thread::sleep(Duration::from_secs(2));
+                        name=music::account(&mut source,v["name"].as_str());
+                    }
+                    return Ok((name?, None, Some(source)));
                 }
                 if mode == "paste" {
                     let cookie = paste
@@ -352,7 +359,6 @@ impl Player {
     }
     pub fn account_ui(&mut self, ctx: &Context) {
         self.account.sync_session();
-        let mut startup=None;
         if self.restore_account {
             self.restore_account = false;
             let a = &mut self.account;
@@ -368,16 +374,10 @@ impl Player {
             if a.auto && a.active.is_some() {
                 streams::trace("startup_reconnect");
                 a.selected = a.active;
-                // Install credentials before the first interactive frame. The
-                // authenticated library request validates them in the background.
-                startup=a.startup_session();
-                if startup.is_some() {
-                    a.mode="saved".into();
-                    a.retry_saved=true;
-                    self.library.cache.clear();
-                } else {
-                    a.connect("saved",ctx);
-                }
+                // Refresh the saved credentials exactly as a manual selection
+                // does, before issuing concurrent library and rating requests.
+                a.startup_pending=true;
+                a.connect("saved",ctx);
             } else if a.auto && a.saved.is_empty() && Session::exists() {
                 a.connect("restore", ctx)
             }
@@ -396,12 +396,12 @@ impl Player {
         if let Some(code) = self.account.device.as_ref().and_then(|r| r.try_recv().ok()) {
             self.account.code = Some(code)
         }
-        let automatic=startup.is_some();
-        if let Some(result) = startup.map(Ok).or_else(||self.account.task.as_ref().and_then(|r| match r.try_recv() {
+        if let Some(result) = self.account.task.as_ref().and_then(|r| match r.try_recv() {
             Ok(result)=>Some(result),
             Err(TryRecvError::Disconnected)=>Some(Err("Sign-in interrupted. Please try again.".into())),
             Err(TryRecvError::Empty)=>None
-        })) {
+        }) {
+            let automatic=std::mem::take(&mut self.account.startup_pending);
             self.account.task = None;
             let reconnecting=std::mem::take(&mut self.account.reconnecting);
             self.account.cancel = None;
@@ -413,7 +413,10 @@ impl Player {
                     if reconnecting {
                         self.library.cache.clear();
                         self.account.startup_library=None;
-                    } else if !automatic { self.clear_account(); }
+                    } else if automatic {
+                        self.library.cache.clear();
+                        self.account.retry_saved=true;
+                    } else { self.clear_account(); }
                     if self.account.mode!="renew" { self.account.recovery_attempted_reset(); }
                     if restoring || self.account.save_login || matches!(self.account.mode.as_str(),"saved"|"renew") {
                         self.account.remember(&name, session.as_ref(), source.as_ref());
@@ -457,7 +460,7 @@ impl Player {
                 }
                 Err(e) => {
                     #[cfg(all(windows,feature="distribution"))]
-                    if self.account.mode=="saved" {
+                    if self.account.mode=="saved" && !e.contains("Cannot reach") {
                         if let Some(i)=self.account.selected {
                             if self.renew_profile(ctx,i){return}
                         }
@@ -519,6 +522,7 @@ impl Player {
                     ui.label(crate::tr("Connecting to Google..."));
                 }
                 if ui.button(crate::tr("Cancel")).clicked() {
+                    self.account.startup_pending=false;
                     self.account.cancel = None;
                     self.account.task = None;
                     self.account.code = None
@@ -788,6 +792,7 @@ fn encrypted_account_survives_restart_and_upgrade() {
         assert_eq!(music.as_ref(), Some(&source));
         next.restore_account=true;
         next.account_ui(&Context::default());
+        wait_for_startup(&mut next);
         assert!(next.account.task.is_none());
         assert_eq!(next.account.name,"Test");
         let likes=next.likes_sync.as_ref().unwrap().0.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
@@ -876,18 +881,29 @@ fn failed_library_load_preserves_remembered_account() {
 fn startup_selects_saved_account_without_a_click(){
     let mut p=Player::default();
     p.account.restore_preferences(&Value::Null);
-    // Missing auth header fails locally without a network request.
     p.account.remember("A",None,Some(&json!({"cookie":"synthetic"})));
-    p.account.remember("B",None,Some(&json!({"cookie":"synthetic2"})));
+    p.account.remember("B",None,Some(&json!({"cookie":"__Secure-3PAPISID=restart-test","x-goog-authuser":"2"})));
     p.restore_account=true;
     p.account_ui(&Context::default());
+    wait_for_startup(&mut p);
     assert_eq!(p.account.mode,"saved");
     assert_eq!(p.account.active,Some(1));
     assert_eq!(p.account.name,"B");
     assert!(p.account.task.is_none());
-    assert_eq!(music::playback_cookie().as_deref(),Some("synthetic2"));
+    assert_eq!(music::playback_cookie().as_deref(),Some("__Secure-3PAPISID=restart-test"));
+    if let Some(rx)=p.account.startup_library.take(){let _=rx.recv_timeout(Duration::from_secs(3));}
+    if let Some((rx,_stop))=p.likes_sync.take(){let _=rx.recv_timeout(Duration::from_secs(3));}
     music::use_session(None);
     assert!(!p.restore_account);
+}
+#[cfg(test)]
+fn wait_for_startup(p:&mut Player){
+    let start=std::time::Instant::now();
+    while p.account.task.is_some() {
+        assert!(start.elapsed()<Duration::from_secs(3));
+        std::thread::yield_now();
+        p.account_ui(&Context::default());
+    }
 }
 #[test]
 fn startup_library_does_not_replace_an_open_search(){

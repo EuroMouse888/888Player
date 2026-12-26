@@ -1175,7 +1175,7 @@ self.downloader.poll();
                                     .theme
                                     .action_button(
                                         ui,
-                                        if self.account.checking && (self.page.is_some() || self.account.startup_library.is_some()) {
+                                        if self.account.startup_pending || self.account.checking && (self.page.is_some() || self.account.startup_library.is_some()) {
                                             tr("Connecting...")
                                         } else if cfg!(target_os="linux") && self.account.name.is_empty() {
                                             tr("Sign in with Google")

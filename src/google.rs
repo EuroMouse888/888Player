@@ -421,6 +421,17 @@ impl Session {
                 &self.token()?,
                 Some(String::new()),
             )?;
+            if rating=="like" {
+                for delay in [350,900,1800] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    let result=self.api(&format!("videos/getRating?{}",form(&[("id",id)])),None)?;
+                    if result["items"].as_array().is_some_and(|items|items.iter().any(|v|
+                        v["videoId"]==id && v["rating"]=="like")){
+                        return Ok("Rating updated".into());
+                    }
+                }
+                return Err("Could not verify this song in Liked songs".into());
+            }
             return Ok("Rating updated".into());
         };
         self.api("playlistItems?part=snippet",Some(json!({"snippet":{"playlistId":playlist,"resourceId":{"kind":"youtube#video","videoId":id}}})))?;
