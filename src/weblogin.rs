@@ -164,6 +164,12 @@ pub fn web_action(id: &str, rating:Option<bool>) -> Result<(), String> {
     }
     let mut session = String::new();
     std::io::stdin().take(65536).read_to_string(&mut session).map_err(|e|e.to_string())?;
+    let mut profile=None;
+    if rating.is_some() && session.starts_with('{'){
+        let data:Value=serde_json::from_str(&session).map_err(|_|"Invalid session")?;
+        profile=data["profile"].as_str().and_then(profile_dir).filter(|p|p.is_dir());
+        session=data["cookie"].as_str().unwrap_or_default().to_owned();
+    }
     if session.is_empty() || session.contains(['\n','\r','\0']) {return Err("Invalid session".into());}
     let mut builder=tao::event_loop::EventLoopBuilder::new();
     builder.with_any_thread(true);
@@ -172,7 +178,12 @@ pub fn web_action(id: &str, rating:Option<bool>) -> Result<(), String> {
         .with_visible(rating.is_none())
         .with_inner_size(tao::dpi::LogicalSize::new(1150.,800.))
         .build(&events).map_err(|e|e.to_string())?;
-    let mut web = WebViewBuilder::new().with_incognito(true);
+    let mut context=profile.map(|path|wry::WebContext::new(Some(path)));
+    let persistent=context.is_some();
+    let mut web = match context.as_mut(){
+        Some(ctx)=>WebViewBuilder::with_web_context(ctx),
+        None=>WebViewBuilder::new().with_incognito(true),
+    };
     if rating.is_some(){
         web=web.with_autoplay(false).with_initialization_script(include_str!("../tools/heart_pause.js"));
     }
@@ -199,7 +210,18 @@ pub fn web_action(id: &str, rating:Option<bool>) -> Result<(), String> {
         }
         Ok(())
     };
-    load().map_err(|e|e.to_string())?;
+    if persistent {
+        // Do not mix the cookies of two accounts or overwrite a newer login.
+        let saved=read_session(&view).ok_or("Missing saved browser session")?;
+        fn sid(s:&str)->Option<&str>{
+            s.split(';').find_map(|c|c.trim().strip_prefix("__Secure-3PAPISID=")).filter(|s|!s.is_empty())
+        }
+        if sid(&session).is_none() || sid(&session)!=sid(saved["cookie"].as_str().unwrap_or_default()){
+            return Err("Saved browser session differs".into());
+        }
+    }else{
+        load().map_err(|e|e.to_string())?;
+    }
     if let Some(on)=rating{
         let video=id;
         if video.len()!=11 || !video.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')){return Err("Invalid video".into())}
@@ -210,21 +232,26 @@ pub fn web_action(id: &str, rating:Option<bool>) -> Result<(), String> {
         let script=include_str!("../tools/heart.js").replace("VIDEO_ID",video).replace("WANT_LIKE",if on{"true"}else{"false"});
         let (tx,rx)=std::sync::mpsc::channel();
         let mut done=false;
+        let mut clicked=false;
         events.run_return(|_,_,control|{
             *control=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(200));
-            done|=rx.try_recv().is_ok();
-            if started.elapsed()>Duration::from_secs(17) || done {
+            for state in rx.try_iter(){
+                done|=state=="\"done\"";
+                clicked|=state=="\"pressed\"" || state=="\"confirming\"";
+            }
+            if started.elapsed()>Duration::from_secs(20) || done {
                 *control=ControlFlow::Exit;return;
             }
-            if last.elapsed()>Duration::from_millis(400){
+            if last.elapsed()>Duration::from_millis(180){
                 last=Instant::now();
                 let out=tx.clone();
                 let _=view.evaluate_script_with_callback(&script,move|s|{
-                    if s=="\"done\"" {let _=out.send(());}
+                    let _=out.send(s);
                 });
             }
         });
         if done{return Ok(())}
+        if !clicked{return Err("Missing heart control".into())}
         return Err("Web rating failed".into())
     }
     view.load_url(&format!("https://www.youtube.com/playlist?list={id}")).map_err(|e|e.to_string())?;

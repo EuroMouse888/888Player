@@ -2,6 +2,21 @@
 /target/
 /dist/*
 /release/
+*.deb
+*.rpm
+*.tar.gz
+# Only reviewed artwork belongs in the source tree.
+/assets/*
+!/assets/4.png
+!/assets/Aero.gif
+!/assets/Fjord.gif
+!/assets/Glass.gif
+!/assets/Mirage.gif
+!/assets/Orbit.gif
+!/assets/icons/
+/assets/icons/*
+!/assets/icons/app.ico
+!/assets/icons/app.png
 # Local recordings and screenshots may show private libraries or profiles.
 /assets/[0-9]*.gif
 /assets/[0-9]*.jpg
@@ -74,6 +89,22 @@ google_client.json
 **/LastFmWeb/
 /History/
 /Downloads/
+History
+History-journal
+Login Data*
+Local State
+Web Data*
+Cookies-journal
+Cache/
+Code Cache/
+GPUCache/
+Session Storage/
+Local Storage/
+IndexedDB/
+Sessions/
+*.har
+*.dmp
+*.sqlite-*
 
 # Python development tools
 __pycache__/

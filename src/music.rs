@@ -131,7 +131,8 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
         assert!(auth.contains("X-Goog-AuthUser: 2\n"));
         return match endpoint {
             "account/account_menu"=>Ok(json!({"responseContext":{"mainAppWebResponseContext":{"loggedOut":false}}})),
-            "next" if body["videoId"]=="privateSong"=>Ok(json!({})),
+            "next" if body["videoId"]=="privateSong"=>Ok(json!({"likeButtonRenderer":{
+                "target":{"videoId":"privateSong"},"likeStatus":"INDIFFERENT"}})),
             "like/like" | "like/removelike" if body["target"]["videoId"]=="privateSong" =>
                 Ok(json!({"status":"STATUS_SUCCEEDED"})),
             "browse" if body["browseId"]=="VLprivate" || body["browseId"]=="FEmusic_liked_playlists" || body["browseId"]=="VLLM" =>
@@ -167,7 +168,8 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
     };
     body["context"] =
         json!({"client":{"clientName":"WEB_REMIX","clientVersion":version,"hl":"en"},"user":{}});
-    let rating=endpoint=="like/like";
+    let rating=endpoint.starts_with("like/");
+    let checking_likes=endpoint=="browse" && body["browseId"]=="VLLM" && body.get("continuation").is_none();
     let client=if rating {
         format!("X-YouTube-Client-Name: 67\nX-YouTube-Client-Version: {version}\nReferer: {ORIGIN}/\n")
     }else{String::new()};
@@ -178,7 +180,7 @@ fn post_as(endpoint: &str, mut body: Value, required: bool, session: Option<&mut
             "--include",
             "--suppress-connect-headers",
             "--max-time",
-            if rating {"9"} else if required && endpoint=="next" {"4"} else {"20"},
+            if rating {"9"} else if required && endpoint=="next" {"4"} else if endpoint=="search" || checking_likes {"6"} else {"20"},
             "--header",
             "@-",
             "--data-binary",
@@ -503,6 +505,7 @@ impl Page {
                         | "twoColumnBrowseResultsRenderer"
                         | "secondaryContents"
                         | "sectionListRenderer"
+                        | "itemSectionRenderer"
                         | "gridRenderer"
                         | "items"
                         | "continuations"
@@ -526,6 +529,34 @@ impl Page {
 }
 pub fn browse(id: &str) -> Result<Page> {
     browse_pages(id, &|_| true)
+}
+pub fn search_all(query:&str,publish:impl FnOnce(Page)->bool)->Result<Page>{
+    let direct=query.starts_with("https://") || query.starts_with("http://");
+    if !direct {
+        // A single Music response contains songs, videos and artist links.
+        // Avoid launching a Python interpreter for ordinary searches.
+        if let Ok(v)=post("search",json!({"query":query}),false){
+            let mut page=Page::default();
+            page.visit(&v);
+            let mut seen=std::collections::HashSet::new();
+            page.tracks.retain(|t|t.url.starts_with(VIDEO) && seen.insert(t.url.clone()));
+            page.links.retain(|(_,id)|id.starts_with("UC"));
+            if !page.tracks.is_empty(){
+                if page.tracks.len()<30 && publish(page.clone()){
+                    if let Ok(more)=browse(&format!("songs:{query}")){
+                        page.artwork.extend(more.artwork);
+                        page.tracks.extend(more.tracks.into_iter().filter(|t|seen.insert(t.url.clone())).take(30-page.tracks.len()));
+                    }
+                }
+                return Ok(page)
+            }
+        }
+    }
+    let term=if direct{query.to_owned()}else{format!("ytsearch30:{query}")};
+    let s=extract(&["--flat-playlist","-j"],&term)?;
+    let mut page=channel_results(&s);
+    page.tracks=parse(&s);
+    Ok(page)
 }
 // The lyrics tab is not always the second tab and its browseId is not always
 // on the same path. Find it by the tab title (and by the MPLY* id), with the
@@ -639,7 +670,7 @@ pub fn browse_pages(id: &str, publish: &dyn Fn(&Page) -> bool) -> Result<Page> {
         post("browse", json!({"browseId":id}), required)?
     };
     page.visit(&v);
-    if id.starts_with("radio:") {
+    if id.starts_with("radio:") || id.starts_with("songs:") {
         // Search/mix responses have continuations meant for other endpoints.
         page.continuation.clear();
     }
@@ -745,6 +776,25 @@ fn like_params<'a>(v:&'a Value,id:&str)->Option<&'a str>{
     }
 }
 fn song_liked(v:&Value,id:&str)->Option<bool>{
+    // The current player associates the rating with an entity key instead
+    // of repeating videoId. Only trust the action bar of the requested video.
+    if v["currentVideoEndpoint"]["watchEndpoint"]["videoId"]==id {
+        let buttons=v.pointer("/playerOverlays/playerOverlayRenderer/videoActionBar/videoActionBarViewModel/buttons");
+        for button in buttons.and_then(Value::as_array).into_iter().flatten(){
+            let Some(model)=button.pointer("/buttonViewModel/segmentedLikeDislikeButtonViewModel/likeButtonViewModel/likeButtonViewModel") else {continue};
+            let Some(key)=model["likeStatusEntityKey"].as_str().filter(|k|!k.is_empty()) else {continue};
+            let mutations=v.pointer("/frameworkUpdates/entityBatchUpdate/mutations").and_then(Value::as_array);
+            let entity=mutations.into_iter().flatten().rev().map(|m|&m["payload"]["likeStatusEntity"])
+                .find(|e|e["key"]==key).unwrap_or(&model["likeStatusEntity"]);
+            if entity["key"]==key {
+                match entity["likeStatus"].as_str(){
+                    Some("LIKE"|"LIKE_STATUS_LIKE")=>return Some(true),
+                    Some("INDIFFERENT"|"LIKE_STATUS_INDIFFERENT")=>return Some(false),
+                    _=>(),
+                }
+            }
+        }
+    }
     for key in ["likeStatusEntity","likeButtonRenderer","musicLikeButtonRenderer"] {
         let item=&v[key];
         if item["videoId"]==id || item["target"]["videoId"]==id {
@@ -761,80 +811,92 @@ fn song_liked(v:&Value,id:&str)->Option<bool>{
         _=>None,
     }
 }
+fn library_contains(id:&str,request:&mut impl FnMut(&str,Value)->Result<Value>)->Result<bool>{
+    let first=request("browse",json!({"browseId":"VLLM"}))?;
+    let unknown="Could not verify this song in Liked songs";
+    if liked_row(&first,id).ok_or(unknown)? {return Ok(true)}
+    let mut page=Page{separate:true,..Default::default()};
+    page.visit(&first);
+    let mut seen=std::collections::HashSet::new();
+    while !page.continuation.is_empty(){
+        let token=std::mem::take(&mut page.continuation);
+        if !seen.insert(token.clone()){return Err(unknown.into())}
+        let more=request("browse",json!({"continuation":token}))?;
+        let before=page.tracks.len();
+        page.visit(&more);
+        if page.tracks.len()==before{return Err(unknown.into())}
+        if page.tracks[before..].iter().any(|t|t.url.strip_prefix(VIDEO)==Some(id)){return Ok(true)}
+    }
+    Ok(page.tracks.iter().any(|t|t.url.strip_prefix(VIDEO)==Some(id)))
+}
 fn save_like(id:&str,mut request:impl FnMut(&str,Value)->Result<Value>)->Result<String>{
     let mut body=json!({"target":{"videoId":id}});
     // The button exposes its token as params, but the write field is likeParams.
     if let Ok(next)=request("next",json!({"videoId":id,"isAudioOnly":true})) {
         if let Some(params)=like_params(&next,id){body["likeParams"]=json!(params);}
+        // A video can already be rated LIKE yet be absent from Liked Music.
+        // Never reset an existing rating based on a partial or failed read.
+        if song_liked(&next,id)==Some(true) {
+            if library_contains(id,&mut request)? {return Ok("YouTube Music updated".into())}
+            let removed=request("like/removelike",json!({"target":{"videoId":id}}));
+            if removed.is_ok(){
+                for delay in [0,500,1000,1500,2000,2500,3000] {
+                    if delay>0{std::thread::sleep(Duration::from_millis(delay))}
+                    if let Ok(state)=request("next",json!({"videoId":id,"isAudioOnly":true})){
+                        if song_liked(&state,id)==Some(false){
+                            if let Some(params)=like_params(&state,id){body["likeParams"]=json!(params)}
+                            break
+                        }
+                    }
+                }
+            }
+            // Always restore the requested rating, including on an ambiguous timeout.
+        }
     }
     let response=request("like/like",body)?;
     let rejected="YouTube Music did not confirm the change";
     if !response["error"].is_null() || response["status"].as_str().is_some_and(|s|s!="STATUS_SUCCEEDED"){
         return Err(rejected.into());
     }
-    // The library can lag behind a successful write. Prefer the mutation
-    // returned by YouTube and never resend a rating to verify it.
-    match song_liked(&response,id) {
-        Some(false)=>return Err(rejected.into()),
-        Some(true)=>return Ok("YouTube Music updated".into()),
-        None if response["status"]=="STATUS_SUCCEEDED"=>return Ok("YouTube Music updated".into()),
-        _=>(),
-    }
-    for action in response["actions"].as_array().into_iter().flatten(){
-        let toast=&action["addToToastAction"]["item"]["notificationTextRenderer"]["successResponseText"];
-        let message=toast["simpleText"].as_str().map(str::to_owned).unwrap_or_else(||text(toast));
-        if message.to_lowercase().contains("added to liked songs"){
-            return Ok("YouTube Music updated".into());
-        }
-    }
-    let mut page=Page::default();
-    page.separate=true;
-    page.visit(&request("browse",json!({"browseId":"VLLM"}))?);
-    if page.tracks.iter().any(|t|t.url.strip_prefix(VIDEO)==Some(id)){
-        return Ok("YouTube Music updated".into());
-    }
-    Err("Could not verify this song in Liked songs".into())
+    if song_liked(&response,id)==Some(false){return Err(rejected.into())}
+    // A successful rating response alone does not establish playlist membership.
+    verify_rating(id,true,false,||{
+        let list=request("browse",json!({"browseId":"VLLM"}))?;
+        liked_row(&list,id).ok_or_else(||"Could not verify this song in Liked songs".to_owned())
+    },||unreachable!(),std::thread::sleep)
 }
-#[cfg(any(target_os="linux",all(windows,feature="distribution")))]
-fn browser_rating(id:&str,on:bool)->Result<String>{
-    if id.len()!=11 || !id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')){
-        return Err("Invalid video".into());
+fn liked_row(v:&Value,id:&str)->Option<bool>{
+    if let Some(shelf)=v.get("musicPlaylistShelfRenderer"){
+        if recommendation_title(&shelf_title(shelf)){return None}
+        let rows=shelf["contents"].as_array()?;
+        return Some(rows.iter().any(|row|
+            row["musicResponsiveListItemRenderer"]["playlistItemData"]["videoId"]==id));
     }
-    let cookie=playback_cookie().ok_or("Connect a Google account first")?;
-    let rejected="YouTube Music did not confirm the change";
-    #[cfg(windows)]
-    let mut helper=cmd(&std::env::current_exe().map_err(|_|rejected)?.to_string_lossy());
-    #[cfg(target_os="linux")]
-    let mut helper={
-        let mut c=cmd("/usr/bin/python3");
-        let loader=include_str!("../tools/linux_signin.py").split("def run(").next().unwrap();
-        c.args(["-I","-c",&format!("{loader}\n{}\nheart({}, {})",include_str!("../tools/linux_heart.py"),
-            json!(include_str!("../tools/heart_pause.js")),json!(include_str!("../tools/heart.js")))]);
-        c
-    };
-    let first_page=||->Result<bool>{
-        let mut page=Page::default();
-        page.separate=true;
-        page.visit(&post("browse",json!({"browseId":"VLLM"}),true)?);
-        if !page.main_shelf_seen && page.tracks.is_empty(){return Err(rejected.into())}
-        Ok(page.tracks.iter().any(|t|t.url.strip_prefix(VIDEO)==Some(id)))
-    };
-    let previously_visible=!on && first_page()?;
-    let mut child=helper.args(["--music-rating",id,if on{"on"}else{"off"}])
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_|rejected)?;
-    let sent=child.stdin.take().unwrap().write_all(cookie.as_bytes());
-    if !child.wait().map_err(|_|rejected)?.success() || sent.is_err(){return Err(rejected.into())}
-    verify_rating(id,on,previously_visible,first_page,||post("next",json!({"videoId":id,"isAudioOnly":true}),true),std::thread::sleep)
+    match v{
+        Value::Array(a)=>a.iter().find_map(|x|liked_row(x,id)),
+        Value::Object(o)=>o.values().find_map(|x|liked_row(x,id)),
+        _=>None,
+    }
 }
 fn verify_rating(id:&str,on:bool,previously_visible:bool,mut first_page:impl FnMut()->Result<bool>,
     next:impl Fn()->Result<Value>,pause:impl Fn(Duration))->Result<String>{
-    for delay in [0,900,2100] {
+    let mut confirmed=false;
+    for delay in [0,550,950,1300,1600,2000,2400,2800] {
         if delay!=0 {pause(Duration::from_millis(delay));}
-        let present=first_page()?;
-        if present==on && (on || previously_visible) {return Ok("YouTube Music updated".into())}
-        if !on && !present && !previously_visible {
-            let next=next()?;
-            if song_liked(&next,id)==Some(false) || neutral_button(&next,id){return Ok("YouTube Music updated".into())}
+        let present=first_page();
+        if on {
+            let found=present?;
+            if found && confirmed{return Ok("YouTube Music updated".into())}
+            confirmed=found;
+            continue;
+        }
+        if matches!(present,Ok(false)) && previously_visible {return Ok("YouTube Music updated".into())}
+        if let Ok(response)=next(){
+            if song_liked(&response,id)==Some(on) || !on && neutral_button(&response,id){
+                return Ok("YouTube Music updated".into())
+            }
+        }else if let Err(e)=present{
+            return Err(e);
         }
     }
     Err("YouTube Music did not confirm the change".into())
@@ -850,12 +912,20 @@ fn neutral_button(v:&Value,id:&str)->bool{
     }
 }
 pub fn change(action: &str, id: &str) -> Result<String> {
-    #[cfg(any(target_os="linux",all(windows,feature="distribution")))]
-    if !cfg!(test) && matches!(action,"Like"|"Remove rating"){
-        return browser_rating(id,action=="Like");
+    if action=="Remove rating" {
+        let list=||liked_row(&post("browse",json!({"browseId":"VLLM"}),true)?,id)
+            .ok_or_else(||"Could not verify this song in Liked songs".to_owned());
+        let visible=list()?;
+        let response=post("like/removelike",json!({"target":{"videoId":id}}),true)?;
+        if response["status"].as_str().is_some_and(|s|s!="STATUS_SUCCEEDED"){
+            return Err("YouTube Music did not confirm the change".into());
+        }
+        return verify_rating(id,false,visible,list,||post("next",json!({"videoId":id,"isAudioOnly":true}),true),std::thread::sleep);
     }
     if action=="Like" {
-        return save_like(id,|endpoint,body|post(endpoint,body,true));
+        // Keep a repair bound to the account that started it, even on sign-out.
+        let mut session=CURRENT.lock().unwrap().clone().ok_or("Connect a Google account first")?;
+        return save_like(id,|endpoint,body|post_as(endpoint,body,true,Some(&mut session)));
     }
     let v = if let Some(title) = action.strip_prefix("new:") {
         let mut body = json!({"title":title,"privacyStatus":"PRIVATE"});
@@ -888,7 +958,6 @@ pub fn change(action: &str, id: &str) -> Result<String> {
     } else {
         let endpoint = match action {
             "Dislike" => "like/dislike",
-            "Remove rating" => "like/removelike",
             _ => return Err("Unknown rating".into()),
         };
         post(endpoint, json!({"target":{"videoId":id}}), true)?
@@ -903,17 +972,86 @@ pub fn change(action: &str, id: &str) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn repair_only_when_rating_is_missing_from_complete_list(){
+        for scenario in ["missing","later","failed"]{
+            let mut writes=vec![];
+            let row=json!({"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"song"},
+                "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song"}]}}}]}});
+            let result=save_like("song",|endpoint,body|Ok(match endpoint{
+                "next"=>json!({"likeButtonRenderer":{"target":{"videoId":"song"},
+                    "likeStatus":if writes.is_empty(){"LIKE"}else{"INDIFFERENT"}}}),
+                "browse" if body["continuation"]=="more"=>{
+                    if scenario=="failed"{return Err("Offline".into())}
+                    json!({"continuationItems":[row]})
+                }
+                "browse" if !writes.is_empty()=>json!({"musicPlaylistShelfRenderer":{"contents":[row]}}),
+                "browse" if scenario=="missing"=>json!({"musicPlaylistShelfRenderer":{"contents":[]}}),
+                "browse"=>json!({"musicPlaylistShelfRenderer":{"contents":[],"continuations":[{"nextContinuationData":{"continuation":"more"}}]}}),
+                "like/removelike"|"like/like"=>{writes.push(endpoint.to_owned());json!({})},
+                _=>panic!()
+            }));
+            assert_eq!(result.is_err(),scenario=="failed");
+            if scenario=="missing"{assert_eq!(writes,["like/removelike","like/like"])}
+            else{assert!(writes.is_empty())}
+        }
+    }
+    #[test]
+    fn search_item_sections_include_tracks(){
+        let row=json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"track"},
+            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Result"}]}}}]}});
+        let mut page=Page::default();
+        page.visit(&json!({"contents":{"sectionListRenderer":{"contents":[
+            {"itemSectionRenderer":{"contents":[row]}}
+        ]}}}));
+        assert_eq!(page.tracks[0].url,format!("{VIDEO}track"));
+    }
+    #[test]
+    fn delayed_like_is_confirmed_after_four_stale_reads(){
+        let mut rows=[false,false,false,false,true,true].into_iter();
+        assert!(verify_rating("song",true,false,||Ok(rows.next().unwrap()),||unreachable!(),|_|{}).is_ok());
+    }
+    #[test]
     fn browser_heart_waits_for_real_membership_change(){
         for on in [true,false] {
-            let mut rows=[!on,on].into_iter();
-            assert!(verify_rating("song",on,!on,||Ok(rows.next().unwrap()),||panic!(),|_|{}).is_ok());
-            assert!(verify_rating("song",on,!on,||Ok(!on),||panic!(),|_|{}).is_err());
+            let mut rows=[!on,on,on].into_iter();
+            assert!(verify_rating("song",on,!on,||Ok(rows.next().unwrap()),||Ok(json!({})),|_|{}).is_ok());
+            assert!(verify_rating("song",on,!on,||Ok(!on),||Ok(json!({})),|_|{}).is_err());
         }
         assert!(verify_rating("song",false,false,||Ok(false),||Ok(json!({})),|_|{}).is_err());
     }
     #[test]
-    fn like_uses_write_confirmation_without_waiting_for_library(){
+    fn rating_outside_first_page_matches_only_current_player_entity(){
+        let model=json!({"likeStatusEntityKey":"own","likeStatusEntity":{"key":"own","likeStatus":"INDIFFERENT"}});
+        let button=json!({"buttonViewModel":{"segmentedLikeDislikeButtonViewModel":{"likeButtonViewModel":{"likeButtonViewModel":model}}}});
+        let v=json!({"currentVideoEndpoint":{"watchEndpoint":{"videoId":"song"}},
+            "playerOverlays":{"playerOverlayRenderer":{"videoActionBar":{"videoActionBarViewModel":{"buttons":[button]}}}},
+            "frameworkUpdates":{"entityBatchUpdate":{"mutations":[
+                {"payload":{"likeStatusEntity":{"key":"other","likeStatus":"INDIFFERENT"}}},
+                {"payload":{"likeStatusEntity":{"key":"own","likeStatus":"LIKE"}}}
+            ]}}});
+        assert_eq!(song_liked(&v,"other"),None);
+        assert_eq!(song_liked(&v,"song"),Some(true));
+        assert!(verify_rating("song",true,false,||Ok(false),||Ok(v.clone()),|_|{}).is_err());
+        let mut rows=[true,false,false,false].into_iter().cycle();
+        assert!(verify_rating("song",true,false,||Ok(rows.next().unwrap()),||panic!(),|_|{}).is_err());
+        let shelf=|id:&str|json!({"musicPlaylistShelfRenderer":{"contents":[
+            {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":id}}}
+        ]}});
+        assert_eq!(liked_row(&json!([shelf("other"),shelf("song")]),"song"),Some(false));
+        assert_eq!(liked_row(&shelf("song"),"song"),Some(true));
+    }
+    #[test]
+    fn like_checks_library_even_after_write_confirmation(){
+        let mut reads=0;
         let result=save_like("song",|endpoint,body|{
+            if endpoint=="browse" {
+                assert_eq!(body["browseId"],"VLLM");
+                reads+=1;
+                return Ok(json!({"musicPlaylistShelfRenderer":{"contents":[
+                    {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"song"}}}
+                ]}}));
+            }
             if endpoint=="next" {return Ok(json!([
                 {"likeEndpoint":{"status":"LIKE","target":{"videoId":"other"},"params":"wrong"}},
                 {"likeEndpoint":{"status":"LIKE","target":{"videoId":"song"},"params":"right"}}]));}
@@ -926,6 +1064,8 @@ mod tests {
             ]}}}))
         });
         assert!(result.is_ok());
+        assert_eq!(reads,2);
+        assert!(save_like("song",|_,_|Ok(json!({"status":"STATUS_SUCCEEDED"}))).is_err());
         assert!(save_like("song",|_,_|Ok(json!({"status":"STATUS_FAILED"}))).is_err());
         assert!(save_like("song",|_,_|Ok(json!({"likeButtonRenderer":{"target":{"videoId":"other"},"likeStatus":"LIKE"}}))).is_err());
     }

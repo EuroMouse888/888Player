@@ -146,6 +146,7 @@ updates:updates::Updater,
     pending_move: Option<(String, usize, usize, String)>,
     pending_change: Option<Receiver<Result<String, String>>>,
     pending_rating: Option<(String, bool)>,
+    rating_notice: Option<(Instant,String)>,
     liked: std::collections::HashSet<String>,
     likes_sync: Option<(Receiver<Result<music::Page,String>>,Sender<()>)>,
     rating_updates: std::collections::HashMap<String,bool>,
@@ -182,7 +183,7 @@ updates:updates::Updater,
     remove_on_finish: bool,
     index: usize,
     show_queue: bool,
-    search: Option<Receiver<Result<String, String>>>,
+    search: Option<Receiver<(bool,Result<music::Page, String>)>>,
     resolve: Option<streams::PendingAudio>,
     hover_track: Option<(String, Instant, bool)>,
     hovered_card: Option<String>,
@@ -190,6 +191,8 @@ updates:updates::Updater,
     prefetch: Option<std::thread::JoinHandle<()>>,
     repaint: Option<Context>,
     retry_audio: Option<Instant>,
+    last_selection: Option<Instant>,
+    deferred_track: Option<(Instant,String)>,
     audio_attempts: u8,
     awaiting_first_audio: bool,
     manually_paused: bool,
@@ -254,8 +257,13 @@ impl Player {
                 .push((self.heading.clone(), self.section.clone()))
         }
         let mut seeds = Vec::new();
+        let refreshing_explore=id=="FEmusic_explore" && self.section==id;
+        let previous=if refreshing_explore{
+            self.shelves.iter().flat_map(|s|s.links.iter().take(10).map(|(_,id)|id.clone())
+                .chain(s.items.iter().take(10).map(|t|t.url.clone()))).collect()
+        }else{std::collections::HashSet::new()};
         if id=="FEmusic_explore" {
-            self.explore_filter=0;
+            if !refreshing_explore {self.explore_filter=0;}
             seeds.extend(self.queue.iter().rev().take(30).cloned());
             if self.section.starts_with("VL") {
                 let tracks = playlist::shuffled(self.results.iter().collect());
@@ -283,7 +291,7 @@ impl Player {
         self.library.follow = false;
         // A radio must be rebuilt every time: its pool changes and the
         // discovery filter can be switched on or off.
-        if id.starts_with("radio:") {
+        if id.starts_with("radio:") || refreshing_explore {
             self.library.cache.remove(&id);
         }
         if let Some((time, page)) = self.library.cache.get(&id) {
@@ -311,7 +319,7 @@ impl Player {
                 sent
             };
             let result = if id=="FEmusic_explore" {
-                explore::load(session,seeds,&publish)
+                explore::load(session,seeds,&previous,&publish)
             } else if id == "FEmusic_liked_playlists" {
                 playlist::load_library(
                     || playlist::browse(&id, session.clone(), &publish),
@@ -351,6 +359,25 @@ impl Player {
         }
         self.likes_sync=None;
     }
+    fn heart(&mut self,ui:&mut Ui,track:&Track)->Rect{
+        let id=track.url.strip_prefix(music::VIDEO)
+            .and_then(|s|s.split(['&','#']).next()).filter(|s|!s.is_empty());
+        let liked=id.is_some_and(|id|self.liked.contains(id));
+        let like=ui.add_enabled_ui(id.is_some() && self.pending_change.is_none(),|ui|{
+            self.theme.control(ui,if liked{"like_on"}else{"like_off"},
+                if liked{"Remove like"}else{"Like on YouTube"})
+        }).inner;
+        let rect=like.rect;
+        if self.pending_rating.as_ref().is_some_and(|(pending,_)|Some(pending.as_str())==id){
+            Spinner::new().size(rect.width()*0.8).paint_at(ui,rect);
+        }
+        if like.on_disabled_hover_text(crate::tr("Requires a YouTube track and no pending update")).clicked(){
+            if let Some(id)=id{
+                self.change(if liked{"Remove rating"}else{"Like"}.into(),id.into());
+            }
+        }
+        rect
+    }
     fn change(&mut self, action: String, id: String) {
         let id=if matches!(action.as_str(),"Like"|"Remove rating") {
             id.split(['&','#']).next().unwrap_or_default().to_owned()
@@ -371,6 +398,7 @@ impl Player {
         let (tx, rx) = channel();
         self.pending_change = Some(rx);
         if matches!(action.as_str(), "Like" | "Dislike" | "Remove rating") {
+            self.rating_notice=None;
             self.pending_rating = Some((id.clone(), action == "Like"));
             self.status="Updating rating on YouTube Music...".into();
         }
@@ -388,7 +416,6 @@ impl Player {
         self.results=self.channel_tracks.iter().filter(|t|q.is_empty() || t.title.to_lowercase().contains(&q)).cloned().collect();
     }
     fn search(&mut self) {
-        if self.settings.data["preload"] != false { streams::warm_extractor(); }
         let q = self.q.trim().to_owned();
         if let Some(id) = playlist::channel_url(&q) {
             self.browse("Channel".into(), id);
@@ -418,14 +445,19 @@ impl Player {
         self.primed.clear();
         self.prior.clear();
         self.search = Some(rx);
+        self.library.follow=false;
         self.show_queue = false;
+        self.results.clear();
+        self.status.clear();
+        let repaint=self.repaint.clone();
         std::thread::spawn(move || {
-            let term = if q.starts_with("https://") || q.starts_with("http://") {
-                q
-            } else {
-                format!("ytsearch30:{q}")
+            let send=|done,result|{
+                let sent=tx.send((done,result)).is_ok();
+                if sent{if let Some(ctx)=&repaint{ctx.request_repaint();}}
+                sent
             };
-            let _ = tx.send(extract(&["--flat-playlist", "-j"], &term));
+            let result=music::search_all(&q,|page|send(false,Ok(page)));
+            send(true,result);
         });
     }
     fn pos(&self) -> f32 {
@@ -479,6 +511,7 @@ impl Player {
         }
     }
     fn stop(&mut self) {
+        self.deferred_track=None;
         self.manually_paused = false;
         self.awaiting_first_audio = false;
         self.resolve = None;
@@ -495,7 +528,7 @@ impl Player {
         self.pending_seek = None;
     }
     fn loading(&self) -> bool {
-        self.resolve.is_some() || self.retry_audio.is_some()
+        self.resolve.is_some() || self.retry_audio.is_some() || self.deferred_track.is_some()
     }
     fn starting(&self) -> bool {
         self.loading() || (self.start.is_some()
@@ -534,6 +567,30 @@ impl Player {
         self.source.clear();
         self.status.clear();
         let url = self.queue[i].url.clone();
+        self.probe=None;
+        let now=Instant::now();
+        let burst=self.last_selection.replace(now).is_some_and(|last|now.duration_since(last)<Duration::from_millis(350));
+        if burst && url.starts_with(music::VIDEO){
+            // Change the selection immediately, but only open the final stream.
+            let delay=Duration::from_millis(180);
+            self.deferred_track=Some((now+delay,url));
+            if let Some(ctx)=&self.repaint{ctx.request_repaint_after(delay);}
+            return;
+        }
+        self.open_selected(url);
+    }
+    fn apply_selection(&mut self,now:Instant){
+        let Some((deadline,url))=&self.deferred_track else{return};
+        if now<*deadline{
+            if let Some(ctx)=&self.repaint{ctx.request_repaint_after(*deadline-now);}
+            return;
+        }
+        let valid=!self.manually_paused && self.queue.get(self.index).is_some_and(|t|t.url==*url);
+        let (_,url)=self.deferred_track.take().unwrap();
+        if valid {self.open_selected(url);}
+    }
+    fn open_selected(&mut self,url:String){
+        let i=self.index;
         // The video panel starts its decoder after the first audio samples.
         // Do not race a second lookup against a cold audio request.
         if self.queue[i].len == 0. && PathBuf::from(&url).is_file() {
@@ -620,6 +677,8 @@ impl Player {
         self.status.clear();
     }
     fn pause(&mut self) {
+        self.last_selection=None;
+        self.deferred_track=None;
         streams::trace("pause");
         self.awaiting_first_audio = false;
         self.manually_paused = true;
@@ -655,7 +714,7 @@ impl Player {
     fn seek(&mut self, at: f32) {
         let run = self.start.is_some() || self.loading();
         let paused = self.manually_paused;
-        let pending = self.resolve.take().is_some();
+        let pending = self.resolve.take().is_some() || self.deferred_track.is_some();
         self.stop();
         self.manually_paused = paused;
         self.offset = at.max(0.);
@@ -745,6 +804,7 @@ impl Player {
         });
     }
     fn poll(&mut self) {
+        self.apply_selection(Instant::now());
         self.apply_seek(Instant::now());
         self.ensure_autoplay();
         streams::release_idle_worker();
@@ -764,6 +824,14 @@ impl Player {
         }) {
             self.pending_change = None;
             let adding_like=matches!(self.pending_rating,Some((_,true)));
+            if self.pending_rating.is_some() {
+                let message=match &result {
+                    Ok(_) if adding_like=>"Added to Liked songs",
+                    Ok(_)=>"Rating updated",
+                    Err(error)=>error.as_str(),
+                };
+                self.rating_notice=Some((Instant::now(),tr(message).to_string()));
+            }
             if let Some((id, liked)) = self.pending_rating.take().filter(|_| result.is_ok()) {
                 if self.likes_sync.is_some() || self.section=="VLLM" && self.page.is_some() {self.rating_updates.insert(id.clone(),liked);}
                 if liked { self.liked.insert(id); } else { self.liked.remove(&id); }
@@ -785,7 +853,7 @@ impl Player {
             if edited || !adding_like && result.is_ok() && self.section == "FEmusic_liked_playlists" {
                 self.browse("Playlists".into(), "FEmusic_liked_playlists".into())
             }
-            if !adding_like && result.is_ok() && self.section.starts_with("VL") {
+            if (!adding_like || self.section=="VLLM") && result.is_ok() && self.section.starts_with("VL") {
                 self.library.cache.remove(&self.section);
                 self.browse(self.heading.clone(), self.section.clone());
             }
@@ -808,15 +876,25 @@ impl Player {
                 Err(e) => self.status = e,
             }
         }
-        if let Some(r) = self.search.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.search = None;
+        if let Some((done,r)) = self.search.as_ref().and_then(|r|match r.try_recv(){
+            Ok(first)=>Some(r.try_iter().last().unwrap_or(first)),
+            Err(TryRecvError::Disconnected)=>Some((true,Err("Search interrupted".into()))),
+            Err(TryRecvError::Empty)=>None,
+        }) {
+            if done { self.search = None; }
             match r {
-                Ok(s) => {
-                    let channels=music::channel_results(&s);
-                    self.links=channels.links;
+                Ok(page) => {
+                    self.links=page.links;
                     self.saved_links=self.links.clone();
-                    self.covers.artwork.extend(channels.artwork);
-                    self.results = parse(&s);
+                    self.covers.artwork.extend(page.artwork);
+                    // A click on a partial search must keep its place when
+                    // the songs response appends more rows. Respect queue edits.
+                    if done && self.library.follow && !self.results.is_empty()
+                        && self.queue.len()==self.results.len() && page.tracks.len()>self.queue.len()
+                        && self.queue.iter().zip(&page.tracks).all(|(a,b)|a.url==b.url) {
+                        self.queue.extend_from_slice(&page.tracks[self.queue.len()..]);
+                    }
+                    self.results = page.tracks;
                     self.saved_search = self.results.clone();
                     self.status = if self.results.is_empty() && self.links.is_empty() {
                         "No results".into()
@@ -1019,6 +1097,19 @@ self.downloader.poll();
             self.theme.window(ctx, false)
         }
         self.account_ui(ctx);
+        if let Some((at,message))=&self.rating_notice {
+            if at.elapsed()<Duration::from_secs(6) {
+                Area::new(Id::new("rating result")).order(Order::Foreground)
+                    .anchor(Align2::CENTER_TOP,vec2(0.,75.)).interactable(false)
+                    .show(ctx,|ui|{
+                        Frame::popup(ui.style()).fill(Color32::from_gray(25)).show(ui,|ui|{
+                            ui.set_max_width(420.);
+                            ui.colored_label(Color32::WHITE,message);
+                        });
+                    });
+                ctx.request_repaint_after(Duration::from_millis(250));
+            } else {self.rating_notice=None;}
+        }
         let vp = ctx.input(|i| {
             (
                 i.viewport().inner_rect,
@@ -1032,7 +1123,7 @@ self.downloader.poll();
                 self.settings.size = [rect.width().round(), rect.height().round()]
             }
         }
-        let active = self.start.is_some() || self.resolve.is_some() || self.retry_audio.is_some();
+        let active = self.start.is_some() || self.loading();
         if vp.2 == Some(true) {
             self.video.stop();
             self.theme.move_stickers(ctx, self.owner);
@@ -1080,7 +1171,7 @@ self.downloader.poll();
             self.settings.changed = Some(Instant::now());
             self.editor.sync_stickers(&self.theme.data);
         }
-        let urgent = self.resolve.is_some() || self.retry_audio.is_some()
+        let urgent = self.loading()
             || self.deck.incoming.is_some()
             || self.queue.get(self.index).is_some_and(|t| {
                 let margin = if self.settings.data["crossfade"] == true { 16. } else { 2. };
@@ -1381,18 +1472,7 @@ self.downloader.poll();
                                     {
                                         self.repeat = (self.repeat + 1) % 3
                                     }
-                                    let id = track.url.strip_prefix(music::VIDEO)
-                                        .and_then(|s| s.split(['&', '#']).next()).filter(|s| !s.is_empty());
-                                    let liked = id.is_some_and(|id| self.liked.contains(id));
-                                    let like = ui.add_enabled_ui(id.is_some() && self.pending_change.is_none(), |ui| {
-                                        self.theme.control(ui, if liked {"like_on"} else {"like_off"},
-                                            if liked {"Remove like"} else {"Like on YouTube"})
-                                    }).inner;
-                                    if like.on_disabled_hover_text(crate::tr("Requires a YouTube track and no pending update")).clicked() {
-                                        if let Some(id) = id {
-                                            self.change(if liked {"Remove rating"} else {"Like"}.into(), id.into());
-                                        }
-                                    }
+                                    self.heart(ui,&track);
                                     let art = self.settings.data["art_background"] == true;
                                     if self.theme.control(ui, if art {"art_on"} else {"art_off"},
                                         if art {"Hide artwork background"} else {"Use current artwork as background"}).clicked() {
@@ -2244,7 +2324,7 @@ self.downloader.poll();
                 }
                 if let Some((i, edit)) = action {
                     if !edit {
-                        let follow = self.page.is_some() && (!channel_view || self.channel_filter.trim().is_empty());
+                        let follow = (self.page.is_some() || self.search.is_some()) && (!channel_view || self.channel_filter.trim().is_empty());
                         self.select_track(i, follow);
                         ctx.request_repaint();
                     } else if !self.show_queue {
@@ -2305,7 +2385,13 @@ fn main() -> eframe::Result {
     {
         let args: Vec<String> = std::env::args().collect();
         if args.len()==4 && args[1]=="--music-rating" && matches!(args[3].as_str(),"on"|"off") {
-            std::process::exit(if weblogin::web_action(&args[2],Some(args[3]=="on")).is_ok(){0}else{1});
+            std::process::exit(match weblogin::web_action(&args[2],Some(args[3]=="on")){
+                Ok(())=>0,
+                Err(e) if e=="Missing heart control"=>2,
+                Err(e) if e=="Web rating failed"=>3,
+                Err(e) if e=="Saved browser session differs" || e=="Missing saved browser session"=>4,
+                Err(_)=>1,
+            });
         }
         if args.get(1).is_some_and(|a|a=="--lastfm-web") {
             if weblogin::lastfm_window().is_err(){let _=cmd("explorer.exe").arg("https://www.last.fm/login").spawn();}
@@ -2380,6 +2466,97 @@ p.updates.start(&p.settings.data);
             }))
         }),
     )
+}
+#[test]
+fn rapid_skips_keep_only_last_and_pause_cancels_it(){
+    let mut p=Player::default();
+    p.queue=(0..23).map(|i|Track{url:format!("{}{i:011}",music::VIDEO),..Default::default()}).collect();
+    p.last_selection=Some(Instant::now());
+    for _ in 0..100{
+        p.advance(false);
+        p.poll();
+        assert!(p.resolve.is_none() && p.audio.is_none());
+    }
+    assert_eq!(p.index,100%23);
+    assert_eq!(p.deferred_track.as_ref().unwrap().1,p.queue[p.index].url);
+    p.pause();
+    p.apply_selection(Instant::now()+Duration::from_secs(1));
+    p.poll();
+    assert!(!p.loading() && p.manually_paused);
+}
+#[test]
+fn search_replaces_older_results_and_preserves_partial_rows(){
+    let mut p=Player::default();
+    let (old,rx)=channel();
+    p.search=Some(rx);
+    let (tx,rx)=channel();
+    p.search=Some(rx);
+    assert!(old.send((true,Err("stale".into()))).is_err());
+    let mut page=music::Page::default();
+    page.tracks.push(Track{title:"first".into(),..Default::default()});
+    tx.send((false,Ok(page.clone()))).unwrap();
+    p.poll();
+    assert_eq!(p.results[0].title,"first");
+    p.queue=p.results.clone();
+    p.library.follow=true;
+    page.tracks.push(Track{title:"next".into(),..Default::default()});
+    tx.send((true,Ok(page))).unwrap();
+    p.poll();
+    assert!(p.search.is_none());
+    assert_eq!(p.saved_search.len(),2);
+    assert_eq!(p.queue.len(),2);
+}
+#[test]
+#[ignore="Public metadata only"]
+fn public_search_and_refresh(){
+    let started=Instant::now();
+    let page=music::search_all("classical piano",|rows|{
+        println!("first {} results in {:?}",rows.tracks.len(),started.elapsed());
+        true
+    }).unwrap();
+    println!("total {} results in {:?}",page.tracks.len(),started.elapsed());
+    assert!(!page.tracks.is_empty());
+    let mut p=Player::default();
+    p.results=page.tracks;
+    for _ in 0..2{
+        let started=Instant::now();
+        p.refresh_suggestions();
+        let rows=p.suggestion_job.take().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        println!("{} suggestions in {:?}",rows.len(),started.elapsed());
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|t|!p.suggestions.iter().chain(&p.results).any(|s|s.url==t.url)));
+        p.suggestions=rows;
+    }
+}
+#[test]
+fn heart_click_waits_for_confirmation_then_updates(){
+    let mut p=Player::default();
+    p.theme=theme::Theme::active();
+    p.account.name="active".into();
+    p.settings.data=serde_json::json!({"preload":false});
+    let ctx=Context::default();
+    let track=Track{url:format!("{}privateSong&list=LM",music::VIDEO),..Default::default()};
+    music::use_session(Some(serde_json::json!({"cookie":"__Secure-3PAPISID=restart-test","x-goog-authuser":"2"})));
+    for on in [true,false]{
+        let mut pos=Pos2::ZERO;
+        for i in 0..4{
+            let mut input=RawInput::default();
+            input.events.push(Event::PointerMoved(pos));
+            if i>=2 {input.events.push(Event::PointerButton{pos,button:PointerButton::Primary,pressed:i==2,modifiers:Modifiers::NONE});}
+            let _=ctx.run(input,|ctx|{CentralPanel::default().show(ctx,|ui|{
+                ui.horizontal(|ui|{pos=p.heart(ui,&track).center();});
+            });});
+        }
+        assert_eq!(p.pending_rating,Some(("privateSong".into(),on)));
+        assert_ne!(p.liked.contains("privateSong"),on);
+        let start=Instant::now();
+        while p.pending_change.is_some() && start.elapsed()<Duration::from_secs(3){
+            std::thread::yield_now();
+            p.poll();
+        }
+        assert_eq!(p.liked.contains("privateSong"),on);
+    }
+    music::use_session(None);
 }
 #[test]
 fn liked_songs_refresh_respects_confirmed_changes() {
@@ -2618,20 +2795,27 @@ impl Player {
     }
     fn refresh_suggestions(&mut self) {
         let seeds = playlist::shuffled(self.results.clone());
+        let previous:Vec<_>=self.suggestions.iter().map(|t|t.url.clone()).collect();
+        let repaint=self.repaint.clone();
         let (tx, rx) = channel();
         self.suggestion_job = Some(rx);
         self.suggestions_started = true;
         std::thread::spawn(move || {
             let mut seen: std::collections::HashSet<_> = seeds.iter().map(|t| t.url.clone()).collect();
+            seen.extend(previous);
             let rows = playlist::related(&seeds, &mut seen);
-            let _ = tx.send(rows);
+            if tx.send(rows).is_ok(){
+                if let Some(ctx)=repaint{ctx.request_repaint();}
+            }
         });
     }
     fn suggestion_view(&mut self, ui: &mut Ui) {
         if !self.suggestions_started && self.suggestions.is_empty() && !self.results.is_empty() && self.page.is_none() {
             self.refresh_suggestions();
         }
-        if let Some(rows) = self.suggestion_job.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(rows) = self.suggestion_job.as_ref().and_then(|r| match r.try_recv(){
+            Ok(rows)=>Some(rows),Err(TryRecvError::Disconnected)=>Some(Vec::new()),_=>None,
+        }) {
             self.suggestion_job = None;
             if !rows.is_empty() {
                 self.suggestions = rows.into_iter().take(10).collect();
@@ -2646,10 +2830,9 @@ impl Player {
         layout::avoid(ui,self.obstruction,height,|ui,blocked|{
         ui.horizontal(|ui| {
             ui.label(RichText::new(crate::tr("Suggestions")).strong().size(15.));
-            if self.theme.action_button(ui, crate::tr("Refresh")).clicked() {
-                if self.suggestion_job.is_none() && self.page.is_none() && !self.results.is_empty() {
+            if ui.add_enabled_ui(self.suggestion_job.is_none() && self.page.is_none() && !self.results.is_empty(),
+                |ui|self.theme.action_button(ui, crate::tr("Refresh"))).inner.clicked() {
                     self.refresh_suggestions();
-                }
             }
             if self.suggestion_job.is_some() || self.page.is_some() { loading_indicator(ui); }
             else if self.results.is_empty() { ui.label(crate::tr("Add songs to get suggestions")); }

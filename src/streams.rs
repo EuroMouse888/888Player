@@ -378,6 +378,7 @@ impl PendingAudio {
         let output = clock.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
+            if output.cancelled(){return}
             let result = lookup_with(&url, 0, first).map(|source| {
                 let stream = if output.cancelled() { Err("Cancelled".into()) }
                     else { audio::Audio::start_with_clock(&source,offset,None,output) };
@@ -752,6 +753,34 @@ fn public_track_autoplay() {
         assert!(p.start.is_some() && p.pos() > 0.);
         p.clear_queue();
     }
+}
+#[test]
+#[ignore="Muted synthetic audio on a Windows audio device"]
+fn rapid_skips_open_last_selection(){
+    let path=std::env::temp_dir().join(format!("888-skip-{}.wav",std::process::id()));
+    assert!(cmd("ffmpeg").args(["-nostdin","-loglevel","error","-f","lavfi","-i",
+        "anullsrc=r=48000:cl=stereo","-t","4","-y"]).arg(&path).status().unwrap().success());
+    let mut p=Player::default();
+    p.volume=0.;
+    p.settings.data=serde_json::json!({"preload":false});
+    p.queue=(0..17).map(|i|Track{url:format!("{}skip{i:07}",music::VIDEO),len:4.,..Default::default()}).collect();
+    let selected=p.queue[50%17].url.clone();
+    let audio=path.to_string_lossy().to_string();
+    CACHE.lock().unwrap().insert(selected.clone(),(Instant::now(),Arc::new(OnceLock::from(Ok(Streams{audio:audio.clone(),..Default::default()})))));
+    p.last_selection=Some(Instant::now());
+    for _ in 0..50{p.advance(false);p.poll();}
+    let start=Instant::now();
+    while p.pos()==0. && start.elapsed()<Duration::from_secs(5){
+        p.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(p.index,50%17);
+    assert_eq!(p.source,audio);
+    assert!(p.pos()>0.);
+    println!("50 skips, final audio started in {:?}",start.elapsed());
+    p.clear_queue();
+    CACHE.lock().unwrap().remove(&selected);
+    let _=std::fs::remove_file(path);
 }
 #[test]
 #[ignore = "Uses a Windows audio device and an isolated delayed lookup"]

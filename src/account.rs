@@ -325,6 +325,7 @@ impl Player {
         self.likes_sync=None;
         self.rating_updates.clear();
         self.pending_rating = None;
+        self.rating_notice = None;
         self.account.checking = false;
         self.stop();
         self.resolve = None;

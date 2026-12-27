@@ -76,8 +76,14 @@ pub fn related(seeds: &[Track], seen: &mut std::collections::HashSet<String>) ->
     let artists: std::collections::HashSet<_> = seeds.iter().map(|t| t.artist.to_lowercase()).collect();
     let mut ids = std::collections::HashSet::new();
     let mut ranked = std::collections::HashMap::new();
-    for id in seeds.iter().filter_map(|t| t.url.strip_prefix(music::VIDEO)).filter(|id| ids.insert(*id)).take(4) {
-        if let Ok(page) = music::browse(&format!("radio:{id}")) {
+    let jobs:Vec<_>=seeds.iter().filter_map(|t| t.url.strip_prefix(music::VIDEO))
+        .filter_map(|s|s.split(['&','#']).next()).filter(|id| !id.is_empty() && ids.insert(*id)).take(4)
+        .map(|id|{
+            let radio=format!("radio:{id}");
+            std::thread::spawn(move||music::browse(&radio))
+        }).collect();
+    for job in jobs {
+        if let Ok(Ok(page)) = job.join() {
             let mut unique = std::collections::HashSet::new();
             for (pos,t) in page.tracks.into_iter().enumerate() {
                 if seen.contains(&t.url) || !t.url.starts_with(music::VIDEO) || !unique.insert(t.url.clone()) { continue; }

@@ -5,6 +5,7 @@ Stage only reviewed source files. Keep profiles, exported themes and binaries
 outside Git. Check the staged changes before creating a public commit.
 
 ```powershell
+python tools/check_release.py
 cargo test --locked --features distribution -- --test-threads=1
 git diff --cached --stat
 git diff --cached --check
@@ -14,7 +15,9 @@ git tag -a "v$version" -m "888Player v$version"
 git push --atomic origin HEAD:refs/heads/main "refs/tags/v$version"
 ```
 
-These commands assume a new, unused tag. GitHub Actions builds
-the tagged source on Windows. The standalone executable is required by the
-updater. The ZIP contains only the executable, LICENSE and installation guide.
-Check both assets on GitHub Releases. Retry a failed job from Actions → Release.
+These commands assume a new, unused tag and a reviewed Git history. GitHub
+Actions publishes the standalone Windows executable and the Linux DEB and RPM.
+For a source snapshot without Git history, run
+`python tools/check_release.py --export ../888Player-source.zip` from the root.
+Review the archive before sharing it. This exports current files from disk,
+including allowed untracked sources, and excludes `.git` and `dist`.

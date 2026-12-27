@@ -22,6 +22,15 @@ fn recommendations(page: &mut music::Page, source: &music::Page) {
 }
 
 #[test]
+fn refresh_promotes_unseen_playlists_and_songs(){
+    let mut page=music::Page::default();
+    page.shelves.push(music::Shelf{links:vec![("a".into(),"VLold".into()),("b".into(),"VLnew".into())],
+        items:["old","new"].map(|url|Track{url:url.into(),..Default::default()}).to_vec(),..Default::default()});
+    prioritize_new(&mut page,&HashSet::from(["old".into(),"VLold".into()]));
+    assert_eq!(page.shelves[0].links[0].1,"VLnew");
+    assert_eq!(page.shelves[0].items[0].url,"new");
+}
+#[test]
 fn first_shelf_combines_unique_playlists() {
     let mut p = music::Page::default();
     p.shelves.push(music::Shelf {title:"More like A".into(),..Default::default()});
@@ -48,11 +57,25 @@ fn from_likes(session: Option<google::Session>) -> Vec<Track> {
         .unwrap_or_else(|_| first.into_inner())
 }
 
+fn prioritize_new(page:&mut music::Page,previous:&HashSet<String>){
+    if previous.is_empty(){return}
+    for shelf in &mut page.shelves{
+        shelf.links.sort_by_key(|(_,id)|previous.contains(id));
+        shelf.items.sort_by_key(|t|previous.contains(&t.url));
+    }
+}
 pub fn load(
     session: Option<google::Session>,
     mut seeds: Vec<Track>,
+    previous:&HashSet<String>,
     publish: &dyn Fn(&music::Page) -> bool,
 ) -> Result<music::Page, String> {
+    let publish=|p:&music::Page|{
+        if previous.is_empty(){return publish(p)}
+        let mut next=p.clone();
+        prioritize_new(&mut next,previous);
+        publish(&next)
+    };
     let likes = std::thread::spawn(move || from_likes(session));
     let mut page = music::Page::default();
     let catalog = music::browse("FEmusic_explore");
@@ -61,13 +84,14 @@ pub fn load(
         if !page.shelves.is_empty() && !publish(&page) { return Err("Cancelled".into()); }
     }
     seeds.extend(likes.join().unwrap_or_default());
+    if !previous.is_empty(){seeds=playlist::shuffled(seeds);}
     let queries = playlist_queries(&seeds);
     let extra = (page.shelves.first().is_none_or(|s| s.links.len() < MAX_PLAYLISTS))
         .then(|| {
             let query = queries[0].clone();
             std::thread::spawn(move || music::browse(&format!("playlists:{query}")))
         });
-    let mut seen: HashSet<_> = seeds.iter().map(|t| t.url.clone()).collect();
+    let mut seen: HashSet<_> = seeds.iter().map(|t| t.url.clone()).chain(previous.iter().cloned()).collect();
     let mut artists = HashSet::new();
     let mut ids = HashSet::new();
     let mut jobs = Vec::new();
@@ -142,6 +166,7 @@ pub fn load(
         Err(e) if page.shelves.is_empty() => return Err(e),
         _ => (),
     }
+    prioritize_new(&mut page,previous);
     Ok(page)
 }
 

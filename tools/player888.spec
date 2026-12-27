@@ -1,6 +1,6 @@
 Name: player888
 Version: %{player_version}
-Release: 2
+Release: 1
 Summary: 888Player desktop player for YouTube Music
 License: GPL-3.0-only
 URL: https://github.com/EuroMouse888/888Player

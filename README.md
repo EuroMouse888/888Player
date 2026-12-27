@@ -18,6 +18,11 @@
 
 **First time here?** [Download the player](https://github.com/EuroMouse888/888Player/releases/latest/download/888Player.exe), run the [playback tools check](#first-launch), then paste a YouTube link into the search bar. Right-click a song for more actions.
 
+## New in 1.1.3
+
+- The heart checks YouTube Music's Liked songs and can repair a video like missing from the playlist. The selected song can be paused or playing.
+- Search results appear as the first page loads. Rapid skips prioritize the last track selected.
+
 ## New in 1.1.1
 
 - Automatic reconnection validates the last active account before syncing playlists and likes. Signing out or disabling reconnection still prevents automatic login.
